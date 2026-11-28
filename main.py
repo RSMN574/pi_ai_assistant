@@ -2,7 +2,6 @@ import argparse
 import time
 
 from llm import OllamaLLM
-from tts import KokoroTTS
 
 
 EXIT_WORDS = {"退出", "結束助理", "停止助理", "關閉助理"}
@@ -35,16 +34,31 @@ def main():
 
     try:
         if not args.no_speak:
-            tts = KokoroTTS()
+            try:
+                from tts import KokoroTTS
+                tts = KokoroTTS()
+            except Exception as exc:
+                print(f"TTS 載入失敗，改以文字輸出：{exc}")
 
         if args.voice:
-            from stt import SherpaSTT
+            try:
+                from stt import SherpaSTT
 
-            stt = SherpaSTT()
-            stt.start()
-            print("\n語音模式已啟動，請直接說話。")
-            print("說「退出」結束程式。")
-        else:
+                stt = SherpaSTT()
+                stt.start()
+                print("\n語音模式已啟動，請直接說話。")
+                print("說「退出」結束程式。")
+            except Exception as exc:
+                if stt is not None:
+                    try:
+                        stt.close()
+                    except Exception as cleanup_error:
+                        print(f"語音資源關閉失敗：{cleanup_error}")
+                    stt = None
+                args.voice = False
+                print(f"語音辨識載入失敗，改用文字模式：{exc}")
+
+        if not args.voice:
             print("\n文字模式已啟動。")
             print("輸入「退出」結束程式。")
 

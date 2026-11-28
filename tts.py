@@ -23,6 +23,8 @@ LEXICON = ",".join([
 ])
 
 NUM_THREADS = int(os.getenv("TTS_NUM_THREADS", "4"))
+PLAYBACK_TIMEOUT_PADDING_SECONDS = 10.0
+MAX_PLAYBACK_TIMEOUT_SECONDS = 120.0
 
 
 class KokoroTTS:
@@ -103,29 +105,63 @@ class KokoroTTS:
             "rtf": elapsed / duration if duration else 0,
         }
 
-    def speak(self, text, speed=1.0):
+    def speak(self, text, speed=1.0, should_cancel=None):
         """合成後透過 aplay 播放，播放完成才返回。"""
         audio, elapsed = self.synthesize(text, speed)
+        duration = len(audio.samples) / audio.sample_rate
+        timeout = min(
+            duration + PLAYBACK_TIMEOUT_PADDING_SECONDS,
+            MAX_PLAYBACK_TIMEOUT_SECONDS,
+        )
 
         with tempfile.NamedTemporaryFile(
             suffix=".wav", prefix="assistant_", delete=False
         ) as file:
             wav_path = Path(file.name)
 
+        process = None
         try:
             sf.write(
                 str(wav_path),
                 audio.samples,
                 audio.sample_rate,
             )
-            subprocess.run(
-                ["aplay", "-q", str(wav_path)],
-                check=True,
-            )
+            command = ["aplay", "-q", str(wav_path)]
+            process = subprocess.Popen(command)
+            deadline = time.monotonic() + timeout
+
+            while True:
+                if should_cancel is not None and should_cancel():
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    raise InterruptedError("語音播放已取消")
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    process.kill()
+                    process.wait()
+                    raise subprocess.TimeoutExpired(command, timeout)
+
+                try:
+                    return_code = process.wait(timeout=min(0.25, remaining))
+                    if return_code:
+                        raise subprocess.CalledProcessError(
+                            return_code,
+                            command,
+                        )
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
         finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
             wav_path.unlink(missing_ok=True)
 
-        duration = len(audio.samples) / audio.sample_rate
         return {
             "elapsed": elapsed,
             "duration": duration,

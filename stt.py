@@ -15,6 +15,7 @@ MODEL_DIR = os.path.join(
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1600
 NUM_THREADS = 2
+AUDIO_QUEUE_CAPACITY = 10
 
 # 自動斷句設定
 SILENCE_SECONDS = 0.45
@@ -48,7 +49,7 @@ class SherpaSTT:
         )
 
         self.device = device
-        self.audio_queue = queue.Queue()
+        self.audio_queue = queue.Queue(maxsize=AUDIO_QUEUE_CAPACITY)
         self.audio_stream = None
         self.stream = None
 
@@ -64,7 +65,17 @@ class SherpaSTT:
     def _audio_callback(self, indata, frames, time_info, status):
         if status:
             print(f"\n音訊狀態：{status}")
-        self.audio_queue.put(indata[:, 0].copy())
+        samples = indata[:, 0].copy()
+        try:
+            self.audio_queue.put_nowait(samples)
+        except queue.Full:
+            # Keep recent audio for responsive recognition instead of building
+            # up stale microphone input.
+            try:
+                self.audio_queue.get_nowait()
+            except queue.Empty:
+                pass
+            self.audio_queue.put_nowait(samples)
 
     def start(self):
         if self.audio_stream is not None:
@@ -149,6 +160,9 @@ class SherpaSTT:
 
     def reset(self):
         self._reset_utterance()
+        self._clear_audio_queue()
+
+    def _clear_audio_queue(self):
         while not self.audio_queue.empty():
             try:
                 self.audio_queue.get_nowait()
@@ -161,6 +175,7 @@ class SherpaSTT:
             self.audio_stream.close()
             self.audio_stream = None
         self.stream = None
+        self._clear_audio_queue()
 
     def close(self):
         self.stop()

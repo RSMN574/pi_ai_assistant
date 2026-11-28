@@ -1,0 +1,7 @@
+-r requirements.txt
+numpy
+sounddevice
+sherpa-onnx
+soundfile
+openwakeword
+opencc-python-reimplemented

@@ -1,7 +1,7 @@
 import sys
 import traceback
 
-from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtCore import QThread, Signal, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
     QLineEdit, QTextEdit, QVBoxLayout, QHBoxLayout,
@@ -9,38 +9,59 @@ from PySide6.QtWidgets import (
 )
 
 from llm import OllamaLLM
-from tts import KokoroTTS
-from wake import WakeWordDetector
 
 
 class InitWorker(QThread):
-    ready = Signal(object, object, object)
+    ready = Signal(object, object, object, str)
     error = Signal(str)
     status = Signal(str)
 
     def run(self):
+        tts = None
         stt = None
         try:
+            if self.isInterruptionRequested():
+                return
             self.status.emit("正在載入 AI……")
             llm = OllamaLLM()
 
-            self.status.emit("正在載入語音合成……")
-            tts = KokoroTTS()
+            voice_errors = []
+            if not self.isInterruptionRequested():
+                self.status.emit("正在載入語音合成……")
+                try:
+                    from tts import KokoroTTS
+                    tts = KokoroTTS()
+                except Exception as exc:
+                    voice_errors.append(f"TTS：{exc}")
 
-            self.status.emit("正在預先載入中文語音辨識……")
-            from stt import SherpaSTT
-            stt = SherpaSTT()
+            if not self.isInterruptionRequested():
+                self.status.emit("正在預先載入中文語音辨識……")
+                try:
+                    from stt import SherpaSTT
+                    stt = SherpaSTT()
+                except Exception as exc:
+                    voice_errors.append(f"STT：{exc}")
 
-            self.ready.emit(llm, tts, stt)
+            if self.isInterruptionRequested():
+                if stt is not None:
+                    stt.close()
+                return
+
+            self.ready.emit(llm, tts, stt, "\n".join(voice_errors))
             stt = None  # 所有權交給主視窗
         except Exception:
+            error = traceback.format_exc()
             if stt is not None:
-                stt.close()
-            self.error.emit(traceback.format_exc())
+                try:
+                    stt.close()
+                except Exception:
+                    error += "\n語音資源清理失敗：\n" + traceback.format_exc()
+            self.error.emit(error)
 
 
 class WakeWorker(QThread):
     status = Signal(str)
+    error = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -49,7 +70,13 @@ class WakeWorker(QThread):
     def run(self):
         detector = None
         try:
+            if self.isInterruptionRequested():
+                return
+            from wake import WakeWordDetector
+
             detector = WakeWordDetector(threshold=0.75, cooldown=3)
+            if self.isInterruptionRequested():
+                return
             detector.start()
             self.status.emit("待機中：請說 Hey Piper")
 
@@ -57,12 +84,14 @@ class WakeWorker(QThread):
                 if detector.wait_for_wake(timeout=0.5):
                     self.triggered = True
                     break
-        except Exception:
-            self.status.emit("喚醒模組發生錯誤")
-            traceback.print_exc()
+        except Exception as exc:
+            self.error.emit(f"喚醒模組發生錯誤：{exc}")
         finally:
             if detector is not None:
-                detector.close()
+                try:
+                    detector.close()
+                except Exception as exc:
+                    self.error.emit(f"喚醒資源關閉失敗：{exc}")
 
 
 class VoiceWorker(QThread):
@@ -76,6 +105,8 @@ class VoiceWorker(QThread):
 
     def run(self):
         try:
+            if self.isInterruptionRequested():
+                return
             # 重用已載入的模型，只重新開啟麥克風。
             self.stt.start()
             self.stt.reset()
@@ -89,7 +120,10 @@ class VoiceWorker(QThread):
         except Exception as exc:
             self.error.emit(str(exc))
         finally:
-            self.stt.stop()
+            try:
+                self.stt.stop()
+            except Exception as exc:
+                self.error.emit(f"語音資源停止失敗：{exc}")
 
 
 class AssistantWorker(QThread):
@@ -106,18 +140,26 @@ class AssistantWorker(QThread):
 
     def run(self):
         try:
+            if self.isInterruptionRequested():
+                return
             self.status.emit("AI 正在思考……")
             answer = self.llm.ask(self.prompt)
+            if self.isInterruptionRequested():
+                return
             if not answer:
                 answer = "目前沒有取得回答，請稍後再試。"
 
             self.answer_ready.emit(answer)
 
-            if self.enable_tts:
+            if self.enable_tts and not self.isInterruptionRequested():
                 self.status.emit("正在朗讀回答……")
-                self.tts.speak(answer)
+                self.tts.speak(
+                    answer,
+                    should_cancel=self.isInterruptionRequested,
+                )
         except Exception as exc:
-            self.error.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.error.emit(str(exc))
 
 
 class AssistantWindow(QMainWindow):
@@ -135,6 +177,8 @@ class AssistantWindow(QMainWindow):
         self.busy = False
         self.wake_enabled = True
         self.voice_result = ""
+        self._closing = False
+        self._allow_close = False
 
         self.setWindowTitle("小派 AI 助理")
         self.resize(480, 320)
@@ -267,6 +311,10 @@ class AssistantWindow(QMainWindow):
 
         self.set_controls(False)
 
+        self._close_timer = QTimer(self)
+        self._close_timer.setInterval(100)
+        self._close_timer.timeout.connect(self._check_close)
+
         self.init_worker = InitWorker()
         self.init_worker.status.connect(self.set_status)
         self.init_worker.ready.connect(self.on_ready)
@@ -291,21 +339,44 @@ class AssistantWindow(QMainWindow):
         bar.setValue(bar.maximum())
 
     def set_controls(self, enabled):
-        self.input.setEnabled(enabled and not self.busy)
-        self.send_button.setEnabled(enabled and not self.busy)
-        self.voice_button.setEnabled(enabled and not self.busy)
-        self.tts_checkbox.setEnabled(enabled and not self.busy)
-        self.wake_button.setEnabled(enabled)
+        active = enabled and not self.busy and not self._closing
+        self.input.setEnabled(active)
+        self.send_button.setEnabled(active)
+        self.voice_button.setEnabled(active and self.stt is not None)
+        self.tts_checkbox.setEnabled(active and self.tts is not None)
+        self.wake_button.setEnabled(
+            enabled and not self._closing and self.stt is not None
+        )
 
-    def on_ready(self, llm, tts, stt):
+    def on_ready(self, llm, tts, stt, voice_errors):
         self.llm = llm
         self.tts = tts
         self.stt = stt
+
+        if tts is None:
+            self.tts_checkbox.setChecked(False)
+        if voice_errors:
+            self.append_message(
+                "語音功能載入失敗",
+                voice_errors,
+                "#ff8888",
+            )
+
+        if self._closing:
+            self._check_close()
+            return
+
         self.set_controls(True)
-        self.start_wake()
+        if self.stt is not None:
+            self.start_wake()
+        else:
+            self.set_status("文字模式已就緒（語音辨識不可用）")
         self.input.setFocus()
 
     def on_init_error(self, message):
+        if self._closing:
+            self._check_close()
+            return
         self.set_status("模型載入失敗")
         self.append_message("系統錯誤", message, "#ff8888")
 
@@ -318,6 +389,7 @@ class AssistantWindow(QMainWindow):
 
         self.wake_worker = WakeWorker()
         self.wake_worker.status.connect(self.set_status)
+        self.wake_worker.error.connect(self.on_wake_error)
         self.wake_worker.finished.connect(self.on_wake_finished)
         self.wake_worker.start()
         self.wake_button.setText("喚醒：關閉")
@@ -328,20 +400,30 @@ class AssistantWindow(QMainWindow):
         triggered = worker.triggered if worker else False
         self.wake_worker = None
 
-        if triggered and self.wake_enabled:
+        if self._closing:
+            self._check_close()
+        elif triggered and self.wake_enabled:
             self.set_status("已喚醒，請說出問題")
             self.start_voice(from_wake=True)
         elif self.wake_enabled and not self.busy:
-            self.set_status("喚醒監聽已停止")
+            self.start_wake()
 
-    def stop_wake(self):
+    def on_wake_error(self, message):
+        if self._closing:
+            self.append_message("背景語音工作錯誤", message, "#ff8888")
+            return
+        self.wake_enabled = False
+        self.wake_button.setText("喚醒：開啟")
+        self.append_message("喚醒功能載入失敗", message, "#ff8888")
+        self.set_status("喚醒功能不可用")
+
+    def stop_wake(self, wait_timeout_ms=500):
         worker = self.wake_worker
         if worker is None:
-            return
+            return True
 
         worker.requestInterruption()
-        worker.wait()
-        self.wake_worker = None
+        return worker.wait(wait_timeout_ms)
 
     def toggle_wake(self):
         self.wake_enabled = not self.wake_enabled
@@ -367,7 +449,9 @@ class AssistantWindow(QMainWindow):
             return
 
         # 先關閉喚醒麥克風，再交給 STT 使用。
-        self.stop_wake()
+        if not self.stop_wake():
+            self.set_status("正在停止喚醒監聽，請稍後再試")
+            return
         self.start_voice(from_wake=False)
 
     def start_voice(self, from_wake=False):
@@ -387,6 +471,8 @@ class AssistantWindow(QMainWindow):
         self.voice_worker.start()
 
     def on_voice_result(self, text):
+        if self._closing:
+            return
         self.voice_result = text.strip()
         if self.voice_result:
             self.append_message("你（語音）", self.voice_result, "#79c7ff")
@@ -395,6 +481,10 @@ class AssistantWindow(QMainWindow):
         self.voice_worker = None
         text = self.voice_result
         self.busy = False
+
+        if self._closing:
+            self._check_close()
+            return
 
         if text:
             self.start_assistant(text)
@@ -423,15 +513,23 @@ class AssistantWindow(QMainWindow):
         self.assistant_worker.start()
 
     def show_answer(self, answer):
+        if self._closing:
+            return
         self.append_message("小派", answer, "#a5e6ad")
 
     def show_error(self, message):
+        if self._closing:
+            self.append_message("背景工作錯誤", message, "#ff8888")
+            return
         self.append_message("錯誤", message, "#ff8888")
         self.set_status("發生錯誤")
 
     def on_assistant_finished(self):
         self.assistant_worker = None
         self.busy = False
+        if self._closing:
+            self._check_close()
+            return
         self.set_controls(True)
         self.restart_wake_if_needed()
         self.input.setFocus()
@@ -443,25 +541,46 @@ class AssistantWindow(QMainWindow):
             self.set_status("待命中")
 
     def closeEvent(self, event):
-        self.wake_enabled = False
+        if self._allow_close:
+            event.accept()
+            return
 
-        workers = [
+        event.ignore()
+        if not self._closing:
+            self._closing = True
+            self.wake_enabled = False
+            self.set_controls(False)
+            self.set_status("正在取消背景工作，完成後將安全關閉……")
+
+            for worker in (
+                self.init_worker,
+                self.wake_worker,
+                self.voice_worker,
+                self.assistant_worker,
+            ):
+                if worker is not None and worker.isRunning():
+                    worker.requestInterruption()
+
+        self._check_close()
+
+    def _check_close(self):
+        if not self._closing or self._allow_close:
+            return
+
+        workers = (
             self.init_worker,
             self.wake_worker,
             self.voice_worker,
             self.assistant_worker,
-        ]
+        )
+        if any(worker is not None and worker.isRunning() for worker in workers):
+            if not self._close_timer.isActive():
+                self._close_timer.start()
+            return
 
-        for worker in workers:
-            if worker is not None and worker.isRunning():
-                worker.requestInterruption()
-                worker.wait()
-
-        if self.stt is not None:
-            self.stt.close()
-            self.stt = None
-
-        event.accept()
+        self._close_timer.stop()
+        self._allow_close = True
+        QTimer.singleShot(0, self.close)
 
 
 def main():
