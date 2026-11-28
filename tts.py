@@ -1,6 +1,9 @@
 import os
+import queue
+import re
 import tempfile
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +28,8 @@ LEXICON = ",".join([
 NUM_THREADS = int(os.getenv("TTS_NUM_THREADS", "4"))
 PLAYBACK_TIMEOUT_PADDING_SECONDS = 10.0
 MAX_PLAYBACK_TIMEOUT_SECONDS = 120.0
+PLAYBACK_QUEUE_CAPACITY = 1
+_PLAYBACK_END = object()
 
 
 class KokoroTTS:
@@ -106,30 +111,177 @@ class KokoroTTS:
         }
 
     def speak(self, text, speed=1.0, should_cancel=None):
-        """合成後透過 aplay 播放，播放完成才返回。"""
-        audio, elapsed = self.synthesize(text, speed)
-        duration = len(audio.samples) / audio.sample_rate
+        """按句合成並播放，第一句就緒後即開始播放。"""
+        return self.speak_stream(
+            self._sentence_chunks(text),
+            speed=speed,
+            should_cancel=should_cancel,
+        )
+
+    @staticmethod
+    def _sentence_chunks(text):
+        text = str(text).strip()
+        if not text:
+            raise ValueError("語音文字不可為空")
+
+        return [
+            part.strip()
+            for part in re.split(r"(?<=[。！？!?；;\n])", text)
+            if part.strip()
+        ]
+
+    def speak_stream(self, text_chunks, speed=1.0, should_cancel=None):
+        """合成後以有界佇列播放，合成下一句時可同時播放前一句。"""
+        started = time.perf_counter()
+        playback_queue = queue.Queue(maxsize=PLAYBACK_QUEUE_CAPACITY)
+        playback_errors = []
+        playback_started = threading.Event()
+        playback_started_at = []
+        abort_playback = threading.Event()
+        metrics = {"duration": 0.0, "elapsed": 0.0}
+
+        def playback_worker():
+            while True:
+                try:
+                    item = playback_queue.get(timeout=0.1)
+                except queue.Empty:
+                    if should_cancel is not None and should_cancel():
+                        return
+                    if abort_playback.is_set():
+                        return
+                    continue
+
+                if item is _PLAYBACK_END:
+                    return
+
+                wav_path, duration = item
+                try:
+                    self._play_wav(
+                        wav_path,
+                        duration,
+                        should_cancel,
+                        playback_started,
+                        playback_started_at,
+                    )
+                except Exception as exc:
+                    playback_errors.append(exc)
+                    abort_playback.set()
+                    return
+                finally:
+                    wav_path.unlink(missing_ok=True)
+
+        player = threading.Thread(
+            target=playback_worker,
+            name="kokoro-playback",
+        )
+        player.start()
+
+        first_segment = True
+        try:
+            for text in text_chunks:
+                if should_cancel is not None and should_cancel():
+                    raise InterruptedError("語音播放已取消")
+                if abort_playback.is_set():
+                    raise playback_errors[0]
+
+                if first_segment:
+                    started = time.perf_counter()
+                audio, elapsed = self.synthesize(text, speed)
+                if first_segment:
+                    first_segment = False
+
+                duration = len(audio.samples) / audio.sample_rate
+                metrics["duration"] += duration
+                metrics["elapsed"] += elapsed
+
+                with tempfile.NamedTemporaryFile(
+                    suffix=".wav",
+                    prefix="assistant_",
+                    delete=False,
+                ) as file:
+                    wav_path = Path(file.name)
+
+                try:
+                    sf.write(
+                        str(wav_path),
+                        audio.samples,
+                        audio.sample_rate,
+                    )
+                    while True:
+                        if should_cancel is not None and should_cancel():
+                            raise InterruptedError("語音播放已取消")
+                        if abort_playback.is_set():
+                            raise playback_errors[0]
+                        try:
+                            playback_queue.put(
+                                (wav_path, duration),
+                                timeout=0.1,
+                            )
+                            wav_path = None
+                            break
+                        except queue.Full:
+                            if not player.is_alive():
+                                raise RuntimeError("語音播放工作已停止")
+                finally:
+                    if wav_path is not None:
+                        wav_path.unlink(missing_ok=True)
+        finally:
+            while player.is_alive():
+                try:
+                    playback_queue.put(_PLAYBACK_END, timeout=0.1)
+                    break
+                except queue.Full:
+                    if should_cancel is not None and should_cancel():
+                        abort_playback.set()
+            player.join()
+            while True:
+                try:
+                    item = playback_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if item is not _PLAYBACK_END:
+                    item[0].unlink(missing_ok=True)
+
+        if playback_errors:
+            raise playback_errors[0]
+        if first_segment:
+            raise ValueError("語音文字不可為空")
+
+        return {
+            "elapsed": metrics["elapsed"],
+            "duration": metrics["duration"],
+            "rtf": (
+                metrics["elapsed"] / metrics["duration"]
+                if metrics["duration"]
+                else 0
+            ),
+            "first_audio_elapsed": (
+                playback_started_at[0] - started
+                if playback_started_at
+                else None
+            ),
+        }
+
+    @staticmethod
+    def _play_wav(
+        wav_path,
+        duration,
+        should_cancel,
+        playback_started,
+        playback_started_at,
+    ):
+        command = ["aplay", "-q", str(wav_path)]
+        process = subprocess.Popen(command)
+        if not playback_started.is_set():
+            playback_started_at.append(time.perf_counter())
+        playback_started.set()
         timeout = min(
             duration + PLAYBACK_TIMEOUT_PADDING_SECONDS,
             MAX_PLAYBACK_TIMEOUT_SECONDS,
         )
+        deadline = time.monotonic() + timeout
 
-        with tempfile.NamedTemporaryFile(
-            suffix=".wav", prefix="assistant_", delete=False
-        ) as file:
-            wav_path = Path(file.name)
-
-        process = None
         try:
-            sf.write(
-                str(wav_path),
-                audio.samples,
-                audio.sample_rate,
-            )
-            command = ["aplay", "-q", str(wav_path)]
-            process = subprocess.Popen(command)
-            deadline = time.monotonic() + timeout
-
             while True:
                 if should_cancel is not None and should_cancel():
                     process.terminate()
@@ -153,20 +305,13 @@ class KokoroTTS:
                             return_code,
                             command,
                         )
-                    break
+                    return
                 except subprocess.TimeoutExpired:
                     continue
         finally:
-            if process is not None and process.poll() is None:
+            if process.poll() is None:
                 process.kill()
                 process.wait()
-            wav_path.unlink(missing_ok=True)
-
-        return {
-            "elapsed": elapsed,
-            "duration": duration,
-            "rtf": elapsed / duration if duration else 0,
-        }
 
 
 if __name__ == "__main__":

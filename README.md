@@ -100,6 +100,16 @@ tar -xjf /tmp/kokoro-int8-multi-lang-v1_1.tar.bz2 -C models/tts
 python ui.py
 ```
 
+Ollama 聊天使用逐段 HTTP 串流，GUI 與 CLI 會在收到文字片段時顯示，並保留完整回答及既有模型生成參數。TTS 依句末標點分段合成，第一句合成完成就開始播放，後續句子在前一句播放期間繼續合成；當 Kokoro 的合成速度慢於播放速度時，句間仍可能有停頓。若回答沒有句末標點，則不會任意切句，首段音訊仍需等待該段合成完成。
+
+CLI 的「AI 首字延遲」是從送出 Ollama HTTP 請求到收到第一段文字，包含本機服務/網路往返與模型首 token 時間，不是純模型推理時間。「AI 回答完成耗時」量至整個串流完成。TTS 的「Kokoro 合成耗時」為各段 `generate()` 計時總和，RTF 為此合成時間除以音訊總長；「首段音訊啟動耗時」量至 `aplay` 子程序啟動，並非麥克風或喇叭的聲學量測。這些數值用來在實際 Raspberry Pi 上比較，不代表開發環境或其他硬體的效能保證。
+
+執行新增的串流與分段播放回歸測試：
+
+```bash
+python -m unittest -v test_latency.py
+```
+
 啟動命令列文字模式；若 TTS 模型未安裝，程式會明確提示並繼續以文字輸出：
 
 ```bash

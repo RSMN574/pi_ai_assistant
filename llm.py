@@ -1,3 +1,5 @@
+import json
+
 import requests
 
 try:
@@ -65,7 +67,7 @@ Firebase、Linux 與 Android 開發工具。
         """清除對話記憶。"""
         self.history.clear()
 
-    def ask(self, text):
+    def ask(self, text, on_token=None, should_cancel=None):
         text = self._convert(str(text).strip())
         if not text:
             return "請告訴我你想詢問的問題。"
@@ -79,7 +81,7 @@ Firebase、Linux 與 Android 開發工具。
         payload = {
             "model": self.model,
             "messages": messages,
-            "stream": False,
+            "stream": on_token is not None or should_cancel is not None,
             "keep_alive": "10m",
             "options": {
                 "temperature": 0.4,
@@ -91,6 +93,14 @@ Firebase、Linux 與 Android 開發工具。
         }
 
         try:
+            if payload["stream"]:
+                return self._ask_streaming(
+                    payload,
+                    text,
+                    on_token,
+                    should_cancel,
+                )
+
             response = requests.post(
                 f"{self.url}/api/chat",
                 json=payload,
@@ -130,3 +140,66 @@ Firebase、Linux 與 Android 開發工具。
             return f"AI 服務發生連線錯誤：{exc}"
         except (ValueError, KeyError, TypeError) as exc:
             return f"AI 回應格式異常：{exc}"
+
+    def _ask_streaming(self, payload, text, on_token, should_cancel):
+        response = None
+        parts = []
+        completed = False
+
+        try:
+            response = requests.post(
+                f"{self.url}/api/chat",
+                json=payload,
+                timeout=(5, self.timeout),
+                stream=True,
+            )
+            response.raise_for_status()
+
+            for line in response.iter_lines(decode_unicode=True):
+                if should_cancel is not None and should_cancel():
+                    raise InterruptedError("AI 回答已取消")
+                if not line:
+                    continue
+
+                data = json.loads(line)
+                message = data.get("message", {})
+                token = message.get("content", "")
+                if token:
+                    parts.append(token)
+                    if on_token is not None:
+                        on_token(token)
+
+                if data.get("done"):
+                    completed = True
+                    break
+
+            if not completed:
+                raise ValueError("Ollama 串流未正常完成")
+
+            answer = self._convert("".join(parts).strip())
+            if not answer:
+                return "這次沒有取得有效回答，請換個方式問我。"
+
+            self.history.extend([
+                {"role": "user", "content": text},
+                {"role": "assistant", "content": answer},
+            ])
+            self.history = self.history[-8:]
+            return answer
+        except requests.exceptions.ConnectionError:
+            return (
+                "目前無法連接本地 Ollama。"
+                "請確認 Ollama 服務是否正在執行。"
+            )
+        except requests.exceptions.Timeout:
+            return (
+                "AI 思考時間過長，可能是模型運算負荷較高。"
+                "可以稍後重試，或改用較小的模型。"
+            )
+        except requests.exceptions.RequestException as exc:
+            return f"AI 服務發生連線錯誤：{exc}"
+        except (ValueError, KeyError, TypeError) as exc:
+            return f"AI 回應格式異常：{exc}"
+        finally:
+            if response is not None:
+                response.close()

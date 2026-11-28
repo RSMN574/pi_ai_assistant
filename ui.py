@@ -2,6 +2,7 @@ import sys
 import traceback
 
 from PySide6.QtCore import QThread, Signal, Qt, QTimer
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
     QLineEdit, QTextEdit, QVBoxLayout, QHBoxLayout,
@@ -128,6 +129,7 @@ class VoiceWorker(QThread):
 
 class AssistantWorker(QThread):
     answer_ready = Signal(str)
+    answer_delta = Signal(str)
     status = Signal(str)
     error = Signal(str)
 
@@ -143,7 +145,11 @@ class AssistantWorker(QThread):
             if self.isInterruptionRequested():
                 return
             self.status.emit("AI 正在思考……")
-            answer = self.llm.ask(self.prompt)
+            answer = self.llm.ask(
+                self.prompt,
+                on_token=self.answer_delta.emit,
+                should_cancel=self.isInterruptionRequested,
+            )
             if self.isInterruptionRequested():
                 return
             if not answer:
@@ -177,6 +183,9 @@ class AssistantWindow(QMainWindow):
         self.busy = False
         self.wake_enabled = True
         self.voice_result = ""
+        self._stream_start_position = None
+        self._stream_end_position = None
+        self._streamed_answer = ""
         self._closing = False
         self._allow_close = False
 
@@ -508,6 +517,7 @@ class AssistantWindow(QMainWindow):
         )
         self.assistant_worker.status.connect(self.set_status)
         self.assistant_worker.answer_ready.connect(self.show_answer)
+        self.assistant_worker.answer_delta.connect(self.show_answer_delta)
         self.assistant_worker.error.connect(self.show_error)
         self.assistant_worker.finished.connect(self.on_assistant_finished)
         self.assistant_worker.start()
@@ -515,7 +525,40 @@ class AssistantWindow(QMainWindow):
     def show_answer(self, answer):
         if self._closing:
             return
-        self.append_message("小派", answer, "#a5e6ad")
+        if self._stream_start_position is None:
+            self.append_message("小派", answer, "#a5e6ad")
+            return
+
+        self._streamed_answer = answer
+        self._replace_streamed_answer()
+        self._stream_start_position = None
+        self._stream_end_position = None
+        self._streamed_answer = ""
+
+    def show_answer_delta(self, text):
+        if self._closing:
+            return
+        if self._stream_start_position is None:
+            self.append_message("小派", "", "#a5e6ad")
+            cursor = self.chat.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self._stream_start_position = cursor.position()
+            self._stream_end_position = cursor.position()
+
+        self._streamed_answer += text
+        self._replace_streamed_answer()
+
+    def _replace_streamed_answer(self):
+        cursor = QTextCursor(self.chat.document())
+        cursor.setPosition(self._stream_start_position)
+        cursor.setPosition(
+            self._stream_end_position,
+            QTextCursor.MoveMode.KeepAnchor,
+        )
+        cursor.insertText(self._streamed_answer)
+        self._stream_end_position = cursor.position()
+        bar = self.chat.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def show_error(self, message):
         if self._closing:

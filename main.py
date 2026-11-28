@@ -83,19 +83,41 @@ def main():
                 break
 
             start = time.perf_counter()
+            first_token_at = None
+            streamed_tokens = []
             print("正在思考……", flush=True)
-            answer = llm.ask(text)
-            print(f"助理：{answer}")
-            print(f"AI 回答耗時：{time.perf_counter() - start:.2f} 秒")
+
+            def show_token(token):
+                nonlocal first_token_at
+                streamed_tokens.append(token)
+                if first_token_at is None:
+                    first_token_at = time.perf_counter()
+                    print("助理：", end="", flush=True)
+                print(token, end="", flush=True)
+
+            answer = llm.ask(text, on_token=show_token)
+            if first_token_at is None:
+                print(f"助理：{answer}")
+            else:
+                print()
+                if answer != llm._convert("".join(streamed_tokens).strip()):
+                    print(f"助理：{answer}")
+                print(
+                    "AI 首字延遲："
+                    f"{first_token_at - start:.2f} 秒"
+                )
+            print(f"AI 回答完成耗時：{time.perf_counter() - start:.2f} 秒")
 
             if tts and answer:
                 try:
                     result = tts.speak(answer)
                     print(
-                        "語音合成耗時："
+                        "Kokoro 合成耗時："
                         f"{result['elapsed']:.2f} 秒；"
                         f"音訊長度：{result['duration']:.2f} 秒；"
-                        f"RTF：{result['rtf']:.2f}"
+                        f"RTF：{result['rtf']:.2f}；"
+                        "首段音訊啟動耗時："
+                        f"{result['first_audio_elapsed']:.2f} 秒"
                     )
                 except Exception as exc:
                     print(f"語音播放失敗：{exc}")
