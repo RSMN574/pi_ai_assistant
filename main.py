@@ -21,6 +21,16 @@ def main():
         action="store_true",
         help="只顯示 AI 回答，不播放語音",
     )
+    parser.add_argument(
+        "--mcp-config",
+        default="config/mcp.json",
+        help="MCP stdio server 設定 JSON",
+    )
+    parser.add_argument(
+        "--skills-dir",
+        default="skills",
+        help="包含 SKILL.md 的技能目錄",
+    )
     args = parser.parse_args()
 
     print("=" * 40)
@@ -28,7 +38,35 @@ def main():
     print("AI：Ollama | 語音：Kokoro | 辨識：sherpa-onnx")
     print("=" * 40)
 
-    llm = OllamaLLM()
+    mcp_runtime = None
+    try:
+        from mcp_runtime import MCPRuntime
+        from skills import load_skills, build_skill_prompt
+
+        mcp_runtime = MCPRuntime(args.mcp_config)
+        mcp_runtime.load()
+        skills_prompt = build_skill_prompt(
+            load_skills(args.skills_dir)
+        )
+    except Exception as exc:
+        skills_prompt = ""
+        print(f"工具或技能載入失敗；文字模式仍可使用：{exc}")
+
+    def confirm_tool(name, arguments):
+        print(
+            f"\nMCP 工具待確認：{name}\n"
+            f"參數：{arguments}"
+        )
+        try:
+            return input("是否執行？[y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    llm = OllamaLLM(
+        mcp_runtime=mcp_runtime,
+        skills_prompt=skills_prompt,
+        tool_confirm=confirm_tool,
+    )
     tts = None
     stt = None
 
@@ -141,6 +179,8 @@ def main():
     finally:
         if stt:
             stt.close()
+        if mcp_runtime:
+            mcp_runtime.close()
 
     print("語音助手已結束。")
 

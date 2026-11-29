@@ -86,6 +86,9 @@ class LLMStreamingTests(unittest.TestCase):
 class CliStreamingTests(unittest.TestCase):
     def test_partial_stream_still_displays_final_error(self):
         class FailingLLM:
+            def __init__(self, *args, **kwargs):
+                pass
+
             @staticmethod
             def _convert(text):
                 return text

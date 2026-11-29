@@ -24,7 +24,21 @@ class InitWorker(QThread):
             if self.isInterruptionRequested():
                 return
             self.status.emit("正在載入 AI……")
-            llm = OllamaLLM()
+            mcp_runtime = None
+            skills_prompt = ""
+            try:
+                from mcp_runtime import MCPRuntime
+                from skills import load_skills, build_skill_prompt
+                mcp_runtime = MCPRuntime()
+                mcp_runtime.load()
+                skills_prompt = build_skill_prompt(load_skills())
+            except Exception as exc:
+                voice_errors = [f"MCP/Skills：{exc}"]
+            llm = OllamaLLM(
+                mcp_runtime=mcp_runtime,
+                skills_prompt=skills_prompt,
+                tool_confirm=None,
+            )
 
             voice_errors = []
             if not self.isInterruptionRequested():
@@ -638,6 +652,10 @@ class AssistantWindow(QMainWindow):
 
         self._close_timer.stop()
         self._allow_close = True
+        if self.llm is not None:
+            runtime = getattr(self.llm, "mcp_runtime", None)
+            if runtime is not None:
+                runtime.close()
         QTimer.singleShot(0, self.close)
 
 

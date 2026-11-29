@@ -45,6 +45,46 @@ python -m pip install -r requirements-voice.txt
 
 `opencc-python-reimplemented` 僅用於簡繁轉換；未安裝時程式仍可執行。requirements 未固定版本，若需要完全一致的套件版本，請先在目標作業系統與架構驗證後產生並維護對應的鎖定檔。
 
+### MCP tools 與 Skills（可選）
+
+MCP 功能使用本地 stdio server，不需要額外雲端 API token；執行程式仍會依所選 server 的實際行為使用本機資源或網路。設定檔預設不啟用任何 server。複製範例後再逐項啟用：
+
+```bash
+mkdir -p config
+cp config/mcp.example.json config/mcp.json
+```
+
+Windows：
+
+```powershell
+New-Item -ItemType Directory -Force config | Out-Null
+Copy-Item config/mcp.example.json config/mcp.json
+```
+
+免 token、可選的本地工具清單：
+
+| server | 安裝／啟用方式 | 預設工具 | 安全限制 |
+|---|---|---|---|
+| Filesystem | 已驗證 npm 套件 `@modelcontextprotocol/server-filesystem`；需 Node.js/npm。範例限定專案目錄 `.` | `read_text_file`、`list_directory` | 預設停用；只允許根目錄與讀取工具；呼叫前確認 |
+| Git | 已確認 PyPI 套件 `mcp-server-git` 可解析安裝；安裝後執行 `mcp-server-git --repository .` | `git_status`、`git_diff`、`git_log`（實際名稱以 server 回報為準） | 預設停用；只允許唯讀工具；呼叫前確認 |
+
+安裝 MCP Git：
+
+```bash
+python -m pip install mcp-server-git
+```
+
+啟動時指定設定：
+
+```bash
+python main.py --mcp-config config/mcp.json --skills-dir skills
+python ui.py
+```
+
+GUI 使用預設 `config/mcp.json`；若設定檔不存在或 server 未啟用，程式仍以文字／語音模式運作。設定中的 server 僅可啟用明確列在 `allowed_tools` 的工具；未列入者不會公開給 Ollama。工具呼叫同時受 `timeout_seconds`、`max_output_chars`、`require_confirmation` 限制。預設範例將兩個 server 都設為停用，所有允許工具都要求確認。設定檔只接受 `command`、參數、環境變數與逾時，不接受程式內硬編 credential；請勿把 token 或秘密放進 JSON，將其交給系統環保或使用者範圍的設定。
+
+**Skills 格式**：放置 `skills/<技能名稱>/SKILL.md`。載入器只讀取並把 Markdown 指示附加到 LLM system prompt；不執行 skill 中的程式、Shell、HTTP 或 MCP 呼叫。Skills 是自然語言規則，不是工具或權限。超過 12,000 字的指示會被截斷。可用範例：`skills/example/SKILL.md`。
+
 ### 3. 安裝 Ollama 並取得 LLM
 
 安裝並啟動 Ollama，取得程式預設使用的模型：
@@ -87,6 +127,21 @@ tar -xjf /tmp/kokoro-int8-multi-lang-v1_1.tar.bz2 -C models/tts
 ```
 
 解壓後的資料夾需位於 `models/tts/kokoro-int8-multi-lang-v1_1/`。
+
+### 中文 TTS 方案比較（尚未替換目前 Kokoro）
+
+以下是可供後續 Pi 5 實測的方案，不代表已驗證效能或自然度：
+
+| 方案 | 部署／網路 | 中文與繁簡 | 自然度／特性 | Raspberry Pi 5 風險 |
+|---|---|---|---|
+| 目前 Kokoro（sherpa-onnx int8，多語 v1.1） | 完全離線，103 個聲線，已整合分句與串流播放 | 官方支援中英；繁簡內容需實測，LLM 可輸出繁體 | 已知目前 RTF 約需實機基準；ONNX CPU 串流併發可避免等待整段回答 | 正在使用；保留為基準，不要只靠口頭自然度切換 |
+| MeloTTS | 模型可離線下載；首次取得資源需網路，PyTorch 推論 | 官方支援 Chinese（mixed EN），但繁簡、聲線與字詞處理需實測 | 專案描述為高品質/CPU 即時；依賴較重，可能不如 sherpa-onnx 適合 ARM | 需先確認 ONNX/ARM wheel、記憶體與首次載入；未實測 |
+| Piper | 完全離線；語音檔首次下載需網路；官方已形容針對 Pi 優化 | 需選擇 zh/中文 ONNX voice；繁簡及混英需逐一驗證 | 通常比大模型更快且適合 Pi，自然度可能低於 Kokoro／雲端神經模型 | 優先可評估；需確認可取得且授權/發音相容的中文 voice |
+| XTTS v2 | 模型完全離線；下載與安裝需網路；ARM 推論與記憶體負擷較高 | 官方支援 `zh-cn`、可語音克隆；繁體通常需實測相容性 | 自然度較高、功能多，但非輕量模型；權重為 Coqui Public Model License，個人／研究非商用限制需自行確認 | 原則上不宜先作為 Pi 即時預設；需 CUDA/CPU 延遲與記憶體實測 |
+| Edge TTS | 需網路，無 API key；不是離線保證 | 官方有 zh-CN 多音色，繁簡、台灣口音需選／實測 | 中文自然度較高；網路與服務端限流會造成不可預測延遲 | 最適合作為可選雲端後備，不適合離線或低網路模式 |
+| gTTS / Google Translate TTS | 需網路，不需自行設定 API key；第三方服務與服務條款需確認 | 支援 `zh-CN`；無離線保證，台灣繁體口音與韻律需實測 | 可用但非可控式低延遲模型，音訊服務回應受網路與限流影響 | 建議僅作低成本後備，不取代離線模型 |
+
+證據來源：[Kokoro/sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html)、[MeloTTS](https://github.com/myshell-ai/MeloTTS)、[Piper 官方專案](https://github.com/rhasspy/piper)、[XTTS v2 官方語言與授權說明](https://docs.coqui.ai/en/latest/models/xtts.html)、[edge-tts](https://github.com/rany2/edge-tts)、[gTTS](https://github.com/pndurette/gTTS)。上述 URL 為技術比較來源，不代表已在此 Repository 或 Pi 5 上實測。
 
 **Hey Piper 喚醒詞**：程式設定的模型路徑為 `models/wakeword/Hey_piper_20260907_230125.onnx`。該檔案不在 Repository，也沒有記錄可驗證的下載來源；請使用此專案相應的自訂 ONNX 模型，不要以其他模型直接替代。若需訓練或重新取得模型，請參考 [OpenWakeWord 官方訓練文件](https://github.com/dscripka/openWakeWord/wiki/Training-Models)，並確認輸出模型與目前程式的 OpenWakeWord 推論設定相容。
 

@@ -15,11 +15,17 @@ class OllamaLLM:
         model="qwen2.5:3b",
         url="http://127.0.0.1:11434",
         timeout=120,
+        mcp_runtime=None,
+        skills_prompt="",
+        tool_confirm=None,
     ):
         self.model = model
         self.url = url.rstrip("/")
         self.timeout = timeout
         self.history = []
+        self.mcp_runtime = mcp_runtime
+        self.skills_prompt = skills_prompt
+        self.tool_confirm = tool_confirm
 
         self.system_prompt = """
 你是「小派」，運行在 Raspberry Pi 5 上的個人 AI 助理。
@@ -71,6 +77,11 @@ Firebase、Linux 與 Android 開發工具。
         text = self._convert(str(text).strip())
         if not text:
             return "請告訴我你想詢問的問題。"
+
+        if self.mcp_runtime is not None:
+            tools = self.mcp_runtime.tool_definitions()
+            if tools:
+                return self._ask_with_tools(text, tools)
 
         messages = [
             {"role": "system", "content": self.system_prompt}
@@ -203,3 +214,94 @@ Firebase、Linux 與 Android 開發工具。
         finally:
             if response is not None:
                 response.close()
+
+    def _ask_with_tools(self, text, tools):
+        system_prompt = self.system_prompt
+        if self.skills_prompt:
+            system_prompt += "\n\n" + self.skills_prompt
+
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(self.history[-8:])
+        messages.append({
+            "role": "user",
+            "content": text,
+        })
+        tool_results = []
+
+        for _ in range(4):
+            payload = {
+                "model": self.model,
+                "messages": messages,
+                "stream": False,
+                "tools": tools,
+                "keep_alive": "10m",
+                "options": {
+                    "temperature": 0.4,
+                    "top_p": 0.85,
+                    "repeat_penalty": 1.1,
+                    "num_ctx": 4096,
+                    "num_predict": 320,
+                },
+            }
+            try:
+                response = requests.post(
+                    f"{self.url}/api/chat",
+                    json=payload,
+                    timeout=(5, self.timeout),
+                )
+                response.raise_for_status()
+                data = response.json()
+            except requests.exceptions.ConnectionError:
+                return "目前無法連接本地 Ollama。請確認 Ollama 服務正在執行。"
+            except requests.exceptions.Timeout:
+                return "AI 工具請求逾時，請稍後重試。"
+            except requests.exceptions.RequestException as exc:
+                return f"AI 服務發生連線錯誤：{exc}"
+
+            message = data.get("message", {})
+            tool_calls = message.get("tool_calls", [])
+            if not tool_calls:
+                answer = self._convert(
+                    message.get("content", "").strip()
+                )
+                if not answer:
+                    return "這次沒有取得有效回答，請換個方式問我。"
+                self.history.extend([
+                    {"role": "user", "content": text},
+                    {"role": "assistant", "content": answer},
+                ])
+                self.history = self.history[-8:]
+                return answer
+
+            messages.append(message)
+            for call in tool_calls:
+                function = call.get("function", {})
+                name = function.get("name", "")
+                arguments = function.get("arguments", {})
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        arguments = {"raw": arguments}
+                try:
+                    result = self.mcp_runtime.call_tool(
+                        name,
+                        arguments,
+                        confirm=self.tool_confirm,
+                    )
+                except Exception as exc:
+                    result = f"MCP 工具呼叫失敗：{exc}"
+                tool_results.append({
+                    "tool": name,
+                    "result": result,
+                })
+                messages.append({
+                    "role": "tool",
+                    "name": name,
+                    "content": str(result),
+                })
+
+        return (
+            "工具呼叫已達安全輪數上限，未繼續執行。"
+            "若需要，可重新描述問題並縮小範圍。"
+        )
