@@ -145,11 +145,29 @@ class AssistantWorker(QThread):
             if self.isInterruptionRequested():
                 return
             self.status.emit("AI 正在思考……")
+            speech_player = None
+            if self.enable_tts and self.tts:
+                try:
+                    from tts import StreamingSpeechPlayer
+                    speech_player = StreamingSpeechPlayer(
+                        self.tts,
+                        should_cancel=self.isInterruptionRequested,
+                    )
+                except Exception as exc:
+                    self.error.emit(f"即時語音播放初始化失敗：{exc}")
+
+            def show_delta(token):
+                self.answer_delta.emit(token)
+                if speech_player is not None:
+                    speech_player.push(token)
+
             answer = self.llm.ask(
                 self.prompt,
-                on_token=self.answer_delta.emit,
+                on_token=show_delta,
                 should_cancel=self.isInterruptionRequested,
             )
+            if speech_player is not None:
+                speech_player.finish()
             if self.isInterruptionRequested():
                 return
             if not answer:
@@ -157,12 +175,9 @@ class AssistantWorker(QThread):
 
             self.answer_ready.emit(answer)
 
-            if self.enable_tts and not self.isInterruptionRequested():
+            if speech_player is not None and not self.isInterruptionRequested():
                 self.status.emit("正在朗讀回答……")
-                self.tts.speak(
-                    answer,
-                    should_cancel=self.isInterruptionRequested,
-                )
+                speech_player.wait()
         except Exception as exc:
             if not self.isInterruptionRequested():
                 self.error.emit(str(exc))

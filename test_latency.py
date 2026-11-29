@@ -2,6 +2,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import sys
 import time
 import types
@@ -172,6 +173,80 @@ class SentenceTTSStreamingTests(unittest.TestCase):
             "".join(self.tts_module.KokoroTTS._sentence_chunks(text)),
             text,
         )
+
+    def test_windows_backend_does_not_use_aplay(self):
+        tts_module = self.tts_module
+        fake_winsound = types.ModuleType("winsound")
+        fake_winsound.SND_FILENAME = 1
+        fake_winsound.SND_ASYNC = 2
+        fake_winsound.SND_NODEFAULT = 4
+        calls = []
+        fake_winsound.PlaySound = lambda *args: calls.append(args)
+
+        with (
+            patch.object(tts_module.sys, "platform", "win32"),
+            patch.dict(sys.modules, {"winsound": fake_winsound}),
+            patch.object(tts_module.time, "sleep", return_value=None),
+        ):
+            with patch.dict(
+                sys.modules,
+                {"winsound": fake_winsound},
+            ):
+                wav_path = __import__("pathlib").Path("test.wav")
+                started = __import__("threading").Event()
+                started_at = []
+                tts_module.KokoroTTS._play_wav(
+                    wav_path,
+                    duration=0,
+                    should_cancel=None,
+                    playback_started=started,
+                    playback_started_at=started_at,
+                )
+
+        self.assertTrue(started.is_set())
+        self.assertEqual(calls[0][1], 1 | 2 | 4)
+        self.assertEqual(calls[-1][0], None)
+
+    def test_linux_aplay_missing_is_diagnosed_with_command(self):
+        tts_module = self.tts_module
+        with patch.dict(
+            os.environ,
+            {"TTS_PLAYBACK_BACKEND": "aplay"},
+        ):
+            with patch.object(
+                tts_module.subprocess,
+                "Popen",
+                side_effect=FileNotFoundError(),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "backend=aplay.*aplay.*找不到可執行檔",
+                ):
+                    tts_module.KokoroTTS._play_wav(
+                        __import__("pathlib").Path("test.wav"),
+                        duration=1,
+                        should_cancel=None,
+                        playback_started=__import__("threading").Event(),
+                        playback_started_at=[],
+                    )
+
+    def test_streaming_player_failure_cleans_synthesized_wav(self):
+        tts_module = self.tts_module
+
+        class FailingTTS:
+            @staticmethod
+            def synthesize(text, speed):
+                raise RuntimeError("mock synthesis failure")
+
+        player = tts_module.StreamingSpeechPlayer(
+            FailingTTS(),
+            should_cancel=None,
+        )
+        player.push("測試句子。")
+        player.finish()
+
+        with self.assertRaisesRegex(RuntimeError, "mock synthesis failure"):
+            player.wait()
 
 
 if __name__ == "__main__":

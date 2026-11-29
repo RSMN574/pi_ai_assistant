@@ -86,16 +86,30 @@ def main():
             first_token_at = None
             streamed_tokens = []
             print("正在思考……", flush=True)
+            speech_player = None
+            if tts:
+                try:
+                    from tts import StreamingSpeechPlayer
+                    speech_player = StreamingSpeechPlayer(
+                        tts,
+                        should_cancel=lambda: False,
+                    )
+                except Exception as exc:
+                    print(f"即時語音播放初始化失敗：{exc}")
 
             def show_token(token):
                 nonlocal first_token_at
                 streamed_tokens.append(token)
+                if speech_player is not None:
+                    speech_player.push(token)
                 if first_token_at is None:
                     first_token_at = time.perf_counter()
                     print("助理：", end="", flush=True)
                 print(token, end="", flush=True)
 
             answer = llm.ask(text, on_token=show_token)
+            if speech_player is not None:
+                speech_player.finish()
             if first_token_at is None:
                 print(f"助理：{answer}")
             else:
@@ -108,9 +122,9 @@ def main():
                 )
             print(f"AI 回答完成耗時：{time.perf_counter() - start:.2f} 秒")
 
-            if tts and answer:
+            if speech_player is not None:
                 try:
-                    result = tts.speak(answer)
+                    result = speech_player.wait()
                     print(
                         "Kokoro 合成耗時："
                         f"{result['elapsed']:.2f} 秒；"

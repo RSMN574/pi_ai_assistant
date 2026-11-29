@@ -6,7 +6,7 @@
 
 - 專案 README 目前指定 Python 3.11，目標硬體為 Raspberry Pi 5。
 - GUI 使用 PySide6；LLM 透過 `http://127.0.0.1:11434` 呼叫本機 Ollama，預設模型為 `qwen2.5:3b`。
-- TTS 播放器呼叫系統中的 `aplay`；錄音使用 `sounddevice` 的預設輸入裝置。
+- Linux TTS 預設呼叫系統中的 `aplay`；Windows 預設使用標準庫 `winsound`，不再依賴 `aplay`。錄音使用 `sounddevice` 的預設輸入裝置。
 - Repository 沒有鎖定套件版本或跨平台測試結果。下列 requirements 檔列出程式直接使用的套件，但未鎖版本；Pi 的作業系統、CPU 架構及 wheel 可用性仍需在目標裝置確認。
 
 ## 安裝
@@ -102,7 +102,22 @@ python ui.py
 
 Ollama 聊天使用逐段 HTTP 串流，GUI 與 CLI 會在收到文字片段時顯示，並保留完整回答及既有模型生成參數。TTS 依句末標點分段合成，第一句合成完成就開始播放，後續句子在前一句播放期間繼續合成；當 Kokoro 的合成速度慢於播放速度時，句間仍可能有停頓。若回答沒有句末標點，則不會任意切句，首段音訊仍需等待該段合成完成。
 
-CLI 的「AI 首字延遲」是從送出 Ollama HTTP 請求到收到第一段文字，包含本機服務/網路往返與模型首 token 時間，不是純模型推理時間。「AI 回答完成耗時」量至整個串流完成。TTS 的「Kokoro 合成耗時」為各段 `generate()` 計時總和，RTF 為此合成時間除以音訊總長；「首段音訊啟動耗時」量至 `aplay` 子程序啟動，並非麥克風或喇叭的聲學量測。這些數值用來在實際 Raspberry Pi 上比較，不代表開發環境或其他硬體的效能保證。
+CLI 的「AI 首字延遲」是從送出 Ollama HTTP 請求到收到第一段文字，包含本機服務/網路往返與模型首 token 時間，不是純模型推理時間。「AI 回答完成耗時」量至整個串流完成。TTS 的「Kokoro 合成耗時」為各段 `generate()` 計時總和，RTF 為此合成時間除以音訊總長；「首段音訊啟動耗時」量至播放 backend 啟動或提交首段音訊的時間，並非麥克風或喇叭的聲學量測。這些數值用來在實際 Raspberry Pi 或 Windows 裝置上比較，不代表未實測硬體的效能保證。
+
+播放 backend 可透過環境變數明確指定：
+
+```bash
+# Linux Raspberry Pi（預設）
+export TTS_PLAYBACK_BACKEND=aplay
+
+# Windows（自動選擇 winsound，也可明確指定）
+set TTS_PLAYBACK_BACKEND=winsound
+
+# 可選的已安裝 ffplay backend（需確保 ffmpeg/ffplay 在 PATH）
+export TTS_PLAYBACK_BACKEND=ffplay
+```
+
+支援的值為 `auto`、`aplay`、`winsound`、`ffplay`。當設定為不支援或找不到可執行檔的值時，錯誤會包含 `backend` 與實際命令，以便區分模型、播放器或系統 PATH 問題。
 
 執行新增的串流與分段播放回歸測試：
 
@@ -133,7 +148,7 @@ GUI 在語音模型缺少或載入失敗時仍可文字聊天；相關錯誤會�
 ## 診斷
 
 - STT 錯誤：確認專案根目錄下的模型資料夾名稱、`model.int8.onnx` 與 `tokens.txt` 路徑及讀取權限。
-- TTS 錯誤：確認 `models/tts/kokoro-int8-multi-lang-v1_1/` 下五個模型／詞典檔案都存在；播放時並確認 `aplay` 可在系統命令列執行。
+- TTS 錯誤：確認 `models/tts/kokoro-int8-multi-lang-v1_1/` 下五個模型／詞典檔案都存在。Linux 播放確認 `aplay` 可執行；Windows 預設使用 `winsound`，若強制設定 `ffplay` 則確認 ffmpeg 的 `ffplay` 在 PATH；錯誤訊息會列出 backend 與 command。
 - 喚醒錯誤：確認 `models/wakeword/Hey_piper_20260907_230125.onnx` 存在，且安裝了 `requirements-voice.txt` 中的套件。
 - 找不到麥克風或錄音失敗：確認系統預設輸入裝置可用，且目前使用者有音訊裝置存取權限。
 - Ollama 錯誤：確認服務位於 `127.0.0.1:11434` 並已安裝 `qwen2.5:3b`。
