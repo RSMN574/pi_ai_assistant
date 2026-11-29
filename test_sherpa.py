@@ -11,15 +11,24 @@ MODEL_DIR = (
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1600
 NUM_THREADS = 2
+AUDIO_QUEUE_CAPACITY = 10
 
-audio_queue = queue.Queue()
+audio_queue = queue.Queue(maxsize=AUDIO_QUEUE_CAPACITY)
 
 
 def audio_callback(indata, frames, time_info, status):
     if status:
         print(f"\n音訊狀態：{status}", file=sys.stderr)
 
-    audio_queue.put(indata[:, 0].copy())
+    samples = indata[:, 0].copy()
+    try:
+        audio_queue.put_nowait(samples)
+    except queue.Full:
+        try:
+            audio_queue.get_nowait()
+        except queue.Empty:
+            pass
+        audio_queue.put_nowait(samples)
 
 
 def main():
