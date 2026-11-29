@@ -87,7 +87,8 @@ class CliStreamingTests(unittest.TestCase):
     def test_partial_stream_still_displays_final_error(self):
         class FailingLLM:
             def __init__(self, *args, **kwargs):
-                pass
+                self.history = []
+                self.system_prompt = ""
 
             @staticmethod
             def _convert(text):

@@ -98,6 +98,23 @@ def check_model_paths():
     return results
 
 
+def check_wake_resources():
+    try:
+        from wake import check_wakeword_resources
+        result = check_wakeword_resources()
+        return {
+            "name": "喚醒資源",
+            "ok": result["ok"],
+            "detail": result["message"],
+        }
+    except Exception as exc:
+        return {
+            "name": "喚醒資源",
+            "ok": False,
+            "detail": f"無法檢查：{type(exc).__name__}",
+        }
+
+
 def check_mcp(runtime):
     if runtime is None:
         return [{
@@ -134,5 +151,6 @@ def run_health_checks(runtime=None, ollama_url="http://127.0.0.1:11434"):
         check_playback(),
         check_microphone(),
         *check_model_paths(),
+        check_wake_resources(),
         *check_mcp(runtime),
     ]

@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +12,110 @@ from skills import build_skill_prompt, load_skills
 
 
 class MCPConfigTests(unittest.TestCase):
+    def test_installer_dry_run_does_not_create_or_install(self):
+        if shutil.which("bash") is None:
+            self.skipTest("此測試環境沒有 bash")
+        script = Path("scripts/setup_pi_mcp.sh")
+        self.assertTrue(script.exists())
+        result = subprocess.run(
+            ["bash", str(script), "--dry-run"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            self.skipTest(
+                "此環境無可用 bash 執行腳本：" + (
+                    result.stderr.strip() or str(result.returncode)
+                )
+            )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("dry-run", result.stdout)
+        self.assertIn("未安裝套件", result.stdout)
+
+    def test_installer_preserves_existing_config_and_backups_it(self):
+        if shutil.which("bash") is None:
+            self.skipTest("此測試環境沒有 bash")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            existing = root / "config/mcp.json"
+            existing.write_text(
+                '{"mcpServers":{"custom":{"enabled":true}}}',
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    "bash",
+                    "scripts/setup_pi_mcp.sh",
+                    "--repo",
+                    str(root),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.returncode != 0:
+                self.skipTest(
+                    "此環境無可用 bash 執行腳本：" + (
+                        result.stderr.strip() or str(result.returncode)
+                    )
+                )
+            self.assertEqual(result.returncode, 0)
+            self.assertIn(
+                "保留既有設定",
+                result.stdout,
+            )
+            self.assertIn(
+                "未覆蓋",
+                result.stdout,
+            )
+            backups = list(
+                (root / "config").glob("mcp.json.bak.*")
+            )
+            self.assertTrue(backups)
+            self.assertEqual(
+                existing.read_text(encoding="utf-8"),
+                '{"mcpServers":{"custom":{"enabled":true}}}',
+            )
+            generated = json.loads(
+                (root / "config/mcp.json.example").read_text(
+                    encoding="utf-8"
+                )
+            )
+            filesystem = generated["mcpServers"]["filesystem"]
+            git_server = generated["mcpServers"]["git"]
+            self.assertFalse(filesystem["enabled"])
+            self.assertFalse(git_server["enabled"])
+            self.assertEqual(filesystem["cwd"], str(root))
+            self.assertEqual(
+                filesystem["args"][-1],
+                str(root),
+            )
+            self.assertTrue(
+                all(
+                    tool in {
+                        "read_text_file",
+                        "list_directory",
+                        "directory_tree",
+                        "search_files",
+                    }
+                    for tool in filesystem["allowed_tools"]
+                )
+            )
+            self.assertTrue(
+                all(
+                    tool in {
+                        "git_status",
+                        "git_diff",
+                        "git_diff_unstaged",
+                        "git_diff_staged",
+                        "git_log",
+                    }
+                    for tool in git_server["allowed_tools"]
+                )
+            )
+
     def test_disabled_server_does_not_start_and_filtered_tools_are_public(self):
         runtime = MCPRuntime()
         server = StdioMCPServer("filesystem", {

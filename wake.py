@@ -1,6 +1,7 @@
 """OpenWakeWord 喚醒詞偵測模組。"""
 import queue
 import time
+import importlib.util
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,59 @@ DEFAULT_MODEL = (
 )
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1280
+REQUIRED_RESOURCE_FILES = (
+    "melspectrogram.onnx",
+    "embedding_model.onnx",
+    "vad.onnx",
+)
+
+
+class WakeWordResourceError(RuntimeError):
+    pass
+
+
+def find_openwakeword_package():
+    spec = importlib.util.find_spec("openwakeword")
+    if spec is None or spec.submodule_search_locations is None:
+        raise WakeWordResourceError(
+            "openwakeword 套件未安裝。請在啟動 Python 環境執行 "
+            "python -m pip install -U openwakeword"
+        )
+    locations = list(spec.submodule_search_locations)
+    if not locations:
+        raise WakeWordResourceError("無法定位 openwakeword 套件目錄")
+    return Path(locations[0])
+
+
+def check_wakeword_resources():
+    package_dir = find_openwakeword_package()
+    resources_dir = package_dir / "resources" / "models"
+    missing = [
+        name
+        for name in REQUIRED_RESOURCE_FILES
+        if not (resources_dir / name).is_file()
+    ]
+    if missing:
+        return {
+            "ok": False,
+            "resources_dir": resources_dir,
+            "missing": missing,
+            "message": (
+                "OpenWakeWord 必要資源缺失："
+                + ", ".join(missing)
+                + f"；預期目錄：{resources_dir}"
+                + "。請先執行 python -m pip install -U openwakeword "
+                "重新安裝套件，再執行官方資源下載命令 "
+                "python -c \"from openwakeword.utils import "
+                "download_models; download_models()\""
+            ),
+        }
+    return {
+        "ok": True,
+        "resources_dir": resources_dir,
+        "missing": [],
+        "message": f"OpenWakeWord 資源完整：{resources_dir}",
+    }
 
 
 class WakeWordDetector:
@@ -31,6 +85,10 @@ class WakeWordDetector:
                 f"找不到喚醒詞模型：{self.model_path}"
             )
 
+        resources = check_wakeword_resources()
+        if not resources["ok"]:
+            raise WakeWordResourceError(resources["message"])
+
         self.threshold = float(threshold)
         self.cooldown = float(cooldown)
         self.device = device
@@ -38,10 +96,21 @@ class WakeWordDetector:
         self.audio_stream = None
         self.last_trigger = 0.0
 
-        self.model = Model(
-            wakeword_models=[str(self.model_path)],
-            inference_framework="onnx",
-        )
+        try:
+            self.model = Model(
+                wakeword_models=[str(self.model_path)],
+                inference_framework="onnx",
+            )
+        except Exception as exc:
+            message = str(exc)
+            if "NO_SUCHFILE" in message or "doesn't exist" in message:
+                raise WakeWordResourceError(
+                    "OpenWakeWord 啟動失敗：內建 ONNX 資源不存在。"
+                    "請執行：python -m pip install -U openwakeword "
+                    "並執行 python -c \"from openwakeword.utils "
+                    "import download_models; download_models()\""
+                ) from exc
+            raise
         self.model_name = self.model_path.stem
 
     def _audio_callback(self, indata, frames, time_info, status):

@@ -66,13 +66,58 @@ Copy-Item config/mcp.example.json config/mcp.json
 | server | 安裝／啟用方式 | 預設工具 | 安全限制 |
 |---|---|---|---|
 | Filesystem | 已驗證 npm 套件 `@modelcontextprotocol/server-filesystem`；需 Node.js/npm。範例限定專案目錄 `.` | `read_text_file`、`list_directory` | 預設停用；只允許根目錄與讀取工具；呼叫前確認 |
-| Git | 已確認 PyPI 套件 `mcp-server-git` 可解析安裝；安裝後執行 `mcp-server-git --repository .` | `git_status`、`git_diff`、`git_log`（實際名稱以 server 回報為準） | 預設停用；只允許唯讀工具；呼叫前確認 |
+| Git | 已確認 PyPI 套件 `mcp-server-git` 可解析安裝；安裝後執行 `mcp-server-git --repository .` | `git_status`、`git_diff`、`git_diff_unstaged`、`git_diff_staged`、`git_log` | 預設停用；只允許唯讀工具；呼叫前確認 |
+
+補充建議清單（不表示已在 Pi 上執行）：
+
+| MCP / Skill | 部署／是否聯網 | 權限與風險 | 推薦原因 |
+|---|---|---|---|
+| Fetch/HTTP MCP（可選） | 需網路；未提供憑證代表只有公開端點，仍可能受限流／法律風險 | 預設停用；允許任意 URL 可能洩漏內容或存取內部網路，需域名 allowlist與確認 | 一般網頁檔案/公開資料，但非離線需求首選 |
+| 本機專案檔案瀏覽 skill | 不聯網；從本機 SKILL.md 讀取 | 只提供指示，不執行 shell | 讓助理穩定地只做專案讀取／檢視 |
+| 本機待辦追蹤 skill | 不聯網；配合本機 SQLite | 不可自動刪除或重排資料 | 組織提醒時降低任意操作 |
+| 語音輸出文字校正 skill | 不聯網；只改文字指示 | 不截短答案、不直接播放 | 提升朗讀斷句但保留原意 |
+
+Skills 安裝位置固定為 Repository 下的 `skills/<name>/SKILL.md`；程式會遞迴載入一層目標目錄中的指示。內含範例：
+
+- `skills/example/SKILL.md`：一般交付回報
+- `skills/project-review/SKILL.md`：只讀專案檔案與 git
+- `skills/task-tracking/SKILL.md`：本機待辦確認與到期格式
+- `skills/voice-output-edit/SKILL.md`：中文朗讀校正，不直接合成或播放
 
 安裝 MCP Git：
 
 ```bash
 python -m pip install mcp-server-git
 ```
+
+Raspberry Pi 可使用單一安裝／檢查腳本。腳本預設 dry-run，不安裝套件、不修改現有設定、不啟用 server：
+
+```bash
+bash scripts/setup_pi_mcp.sh --dry-run
+```
+
+指定 Repository（腳本預設由自身位置推導專案根目錄）：
+
+```bash
+bash scripts/setup_pi_mcp.sh --repo "$HOME/ai_assistant"
+```
+
+只在使用者明確執行時安裝可選 Git MCP 的 Python 套件：
+
+```bash
+bash scripts/setup_pi_mcp.sh --repo "$HOME/ai_assistant" --install-git
+```
+
+腳本不安裝 Node.js/npm 或系統套件，不執行 `sudo`，不放寬檔案範圍，不寫入 credential。若 filesystem 使用 npx，首次啟用時會依據 `npx -y` 自網路取得 npm 套件；需要網路時會明確列在檔案的執行檔檢查中。Git server 只限定 `--repository` 為傳入或腳本推導的 repo。
+
+腳本會：
+
+- 在沒有 `config/mcp.json` 時建立該程式實際載入的設定。
+- filesystem 限定到專案目錄，工具只列入 read/list/directory/search 類型。
+- git 限定到當前專案，工具只列入 status/diff/log 類型。
+- 保持所有 server `enabled=false`、`require_confirmation=true`。
+- 若已存在 `config/mcp.json`，先複製成 `config/mcp.json.bak.<UTC timestamp>`，不覆蓋。
+- 另寫 `config/mcp.json.example`，可讓使用者比較或手動確認。
 
 啟動時指定設定：
 
@@ -232,6 +277,28 @@ GUI「健康檢查」會檢查 Ollama、播放器、預設麥克風、STT/TTS/Wa
 - 找不到麥克風或錄音失敗：確認系統預設輸入裝置可用，且目前使用者有音訊裝置存取權限。
 - Ollama 錯誤：確認服務位於 `127.0.0.1:11434` 並已安裝 `qwen2.5:3b`。
 - Ollama HTTP timeout 設定為 120 秒；TTS 播放期限為音訊長度加 10 秒，最多 120 秒。
+
+### OpenWakeWord 資源修復
+
+若錯誤指出 `melspectrogram.onnx` 或 `vad.onnx` 不存在，代表套件內建資源未完整或安裝受損；不要把其他 Windows 使用者目錄的絕對路徑複製成預設設定。先確認並修復目前正在啟動程式的虛擬環境：
+
+Windows PowerShell：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -U openwakeword
+.\.venv\Scripts\python.exe -c "from openwakeword.utils import download_models; download_models()"
+.\.venv\Scripts\python.exe -c "import openwakeword, pathlib; p=pathlib.Path(openwakeword.__file__).parent/'resources'/ 'models'; print(p); print([x.name for x in p.glob('*.onnx')])"
+```
+
+Raspberry Pi/Linux：
+
+```bash
+.venv/bin/python -m pip install -U openwakeword
+.venv/bin/python -c "from openwakeword.utils import download_models; download_models()"
+.venv/bin/python -c "import openwakeword, pathlib; p=pathlib.Path(openwakeword.__file__).parent/'resources'/ 'models'; print(p); print([x.name for x in p.glob('*.onnx')])"
+```
+
+這些命令會從官方套件／OpenWakeWord 官方資源位置取得模型，需網路；目前程式不會在啟動時隨意下載。下載完成後應存在 `resources/models/melspectrogram.onnx`，且應檢查 `embedding_model.onnx`、`vad.onnx`。喚醒失敗只會停用喚醒功能，不會阻止文字模式、Ollama、TTS 或 STT 核心流程。
 - 關閉時若背景模型或網路工作尚未結束，視窗會保持回應並等待可安全結束；不會強制銷毀仍在執行的 QThread。
 
 ## 授權

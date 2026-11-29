@@ -7,10 +7,13 @@
         "@modelcontextprotocol/server-filesystem",
         "."
       ],
+      "cwd": ".",
       "enabled": false,
       "allowed_tools": [
         "read_text_file",
-        "list_directory"
+        "list_directory",
+        "directory_tree",
+        "search_files"
       ],
       "require_confirmation": true,
       "timeout_seconds": 15,
@@ -22,10 +25,13 @@
         "--repository",
         "."
       ],
+      "cwd": ".",
       "enabled": false,
       "allowed_tools": [
         "git_status",
         "git_diff",
+        "git_diff_unstaged",
+        "git_diff_staged",
         "git_log"
       ],
       "require_confirmation": true,
