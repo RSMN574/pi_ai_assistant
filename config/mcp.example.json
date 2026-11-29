@@ -1,0 +1,36 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "."
+      ],
+      "enabled": false,
+      "allowed_tools": [
+        "read_text_file",
+        "list_directory"
+      ],
+      "require_confirmation": true,
+      "timeout_seconds": 15,
+      "max_output_chars": 12000
+    },
+    "git": {
+      "command": "mcp-server-git",
+      "args": [
+        "--repository",
+        "."
+      ],
+      "enabled": false,
+      "allowed_tools": [
+        "git_status",
+        "git_diff",
+        "git_log"
+      ],
+      "require_confirmation": true,
+      "timeout_seconds": 15,
+      "max_output_chars": 12000
+    }
+  }
+}
