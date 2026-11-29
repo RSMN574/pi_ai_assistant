@@ -1,7 +1,9 @@
 import argparse
 import time
+from pathlib import Path
 
 from llm import OllamaLLM
+from local_store import LocalStore
 
 
 EXIT_WORDS = {"退出", "結束助理", "停止助理", "關閉助理"}
@@ -30,6 +32,16 @@ def main():
         "--skills-dir",
         default="skills",
         help="包含 SKILL.md 的技能目錄",
+    )
+    parser.add_argument(
+        "--clear-history",
+        action="store_true",
+        help="啟動前清除本機對話歷史",
+    )
+    parser.add_argument(
+        "--clear-memory",
+        action="store_true",
+        help="啟動前清除明確保存的本機記憶",
     )
     args = parser.parse_args()
 
@@ -67,6 +79,20 @@ def main():
         skills_prompt=skills_prompt,
         tool_confirm=confirm_tool,
     )
+    store = LocalStore()
+    if getattr(args, "clear_history", False):
+        store.clear_conversations()
+        print("已清除本機對話歷史。")
+    if getattr(args, "clear_memory", False):
+        store.clear_memories()
+        print("已清除明確保存的本機記憶。")
+    for item in store.get_memories():
+        llm.system_prompt += "\n\n【使用者明確要求記住】\n" + item["content"]
+    for item in store.get_conversations(limit=20):
+        llm.history.append({
+            "role": item["role"],
+            "content": item["content"],
+        })
     tts = None
     stt = None
 
@@ -120,6 +146,22 @@ def main():
                     tts.speak("再見，祝你有美好的一天。")
                 break
 
+            if text.startswith("記住：") or text.startswith("記住"):
+                memory = text.replace("記住：", "", 1).replace(
+                    "記住",
+                    "",
+                    1,
+                ).strip()
+                if memory:
+                    store.add_memory(memory)
+                    print("助理：已依你的明確要求保存到本機記憶。")
+                    store.add_conversation("user", text)
+                    store.add_conversation(
+                        "assistant",
+                        "已依你的明確要求保存到本機記憶。",
+                    )
+                    continue
+
             start = time.perf_counter()
             first_token_at = None
             streamed_tokens = []
@@ -159,6 +201,8 @@ def main():
                     f"{first_token_at - start:.2f} 秒"
                 )
             print(f"AI 回答完成耗時：{time.perf_counter() - start:.2f} 秒")
+            store.add_conversation("user", text)
+            store.add_conversation("assistant", answer)
 
             if speech_player is not None:
                 try:
@@ -181,6 +225,7 @@ def main():
             stt.close()
         if mcp_runtime:
             mcp_runtime.close()
+        store.close()
 
     print("語音助手已結束。")
 

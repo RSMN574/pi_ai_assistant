@@ -6,10 +6,11 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
     QLineEdit, QTextEdit, QVBoxLayout, QHBoxLayout,
-    QFrame, QCheckBox
+    QFrame, QCheckBox, QInputDialog
 )
 
 from llm import OllamaLLM
+from local_store import LocalStore
 
 
 class InitWorker(QThread):
@@ -208,6 +209,8 @@ class AssistantWindow(QMainWindow):
         self.wake_worker = None
         self.voice_worker = None
         self.assistant_worker = None
+        self.store = LocalStore()
+        self.mcp_runtime = None
 
         self.busy = False
         self.wake_enabled = True
@@ -328,11 +331,31 @@ class AssistantWindow(QMainWindow):
         self.voice_button = QPushButton("語音輸入")
         self.voice_button.setObjectName("secondary")
         self.voice_button.clicked.connect(self.start_manual_voice)
+        self.stop_button = QPushButton("停止播放／生成")
+        self.stop_button.setObjectName("secondary")
+        self.stop_button.clicked.connect(self.stop_voice_generation)
+        self.tools_button = QPushButton("MCP")
+        self.tools_button.setObjectName("secondary")
+        self.tools_button.clicked.connect(self.show_mcp_status)
+        self.health_button = QPushButton("健康檢查")
+        self.health_button.setObjectName("secondary")
+        self.health_button.clicked.connect(self.show_health)
+        self.tasks_button = QPushButton("待辦")
+        self.tasks_button.setObjectName("secondary")
+        self.tasks_button.clicked.connect(self.show_reminders)
+        self.data_button = QPushButton("本機資料")
+        self.data_button.setObjectName("secondary")
+        self.data_button.clicked.connect(self.show_local_data)
 
         options.addWidget(self.tts_checkbox)
         options.addStretch()
         options.addWidget(self.wake_button)
         options.addWidget(self.voice_button)
+        options.addWidget(self.stop_button)
+        options.addWidget(self.tools_button)
+        options.addWidget(self.health_button)
+        options.addWidget(self.tasks_button)
+        options.addWidget(self.data_button)
         layout.addLayout(options)
 
         input_row = QHBoxLayout()
@@ -390,6 +413,17 @@ class AssistantWindow(QMainWindow):
         self.llm = llm
         self.tts = tts
         self.stt = stt
+        self.mcp_runtime = getattr(llm, "mcp_runtime", None)
+        for memory in self.store.get_memories():
+            llm.system_prompt += (
+                "\n\n【使用者明確要求記住】\n"
+                + memory["content"]
+            )
+        for conversation in self.store.get_conversations(limit=20):
+            llm.history.append({
+                "role": conversation["role"],
+                "content": conversation["content"],
+            })
 
         if tts is None:
             self.tts_checkbox.setChecked(False)
@@ -473,6 +507,234 @@ class AssistantWindow(QMainWindow):
             self.wake_button.setText("喚醒：開啟")
             self.set_status("喚醒功能已關閉")
 
+    def stop_voice_generation(self):
+        stopped = False
+        for worker in (self.assistant_worker, self.voice_worker):
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+                stopped = True
+        self.set_status(
+            "已要求停止目前生成／播放"
+            if stopped
+            else "目前沒有可停止的背景工作"
+        )
+
+    def show_local_data(self):
+        action, accepted = QInputDialog.getItem(
+            self,
+            "本機資料",
+            "資料庫僅位於此裝置；選擇操作",
+            ["瀏覽對話", "瀏覽記憶", "清除對話", "清除記憶"],
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        if action == "瀏覽對話":
+            rows = self.store.get_conversations()
+            text = "\n".join(
+                f"[{row['role']}] {row['content']}"
+                for row in rows
+            ) or "沒有本機對話"
+            self.append_message("本機對話", text, "#79c7ff")
+        elif action == "瀏覽記憶":
+            rows = self.store.get_memories()
+            text = "\n".join(
+                f"{row['id']}. {row['content']}"
+                for row in rows
+            ) or "沒有明確保存的記憶"
+            self.append_message("本機記憶", text, "#79c7ff")
+        elif action == "清除對話":
+            confirm, accepted = QInputDialog.getItem(
+                self,
+                "確認清除",
+                "清除所有本機對話歷史？",
+                ["取消", "清除"],
+                0,
+                False,
+            )
+            if accepted and confirm == "清除":
+                self.store.clear_conversations()
+                self.llm.history.clear()
+                self.append_message(
+                    "本機資料",
+                    "已清除本機對話歷史",
+                    "#a5e6ad",
+                )
+        elif action == "清除記憶":
+            confirm, accepted = QInputDialog.getItem(
+                self,
+                "確認清除",
+                "清除所有明確保存的長期記憶？",
+                ["取消", "清除"],
+                0,
+                False,
+            )
+            if accepted and confirm == "清除":
+                self.store.clear_memories()
+                self.append_message(
+                    "本機資料",
+                    "已清除本機長期記憶",
+                    "#a5e6ad",
+                )
+
+    def show_mcp_status(self):
+        if self.mcp_runtime is None:
+            self.append_message("MCP", "未載入 MCP 設定", "#94a6bf")
+            return
+        statuses = self.mcp_runtime.statuses()
+        if not statuses:
+            self.append_message("MCP", "設定中沒有 server", "#94a6bf")
+            return
+
+        names = [item["name"] for item in statuses]
+        name, accepted = QInputDialog.getItem(
+            self,
+            "MCP 管理",
+            "選擇 server；後續將切換啟用狀態",
+            names,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        selected = next(
+            item for item in statuses if item["name"] == name
+        )
+        action, accepted = QInputDialog.getItem(
+            self,
+            f"MCP：{name}",
+            "連線狀態："
+            f"{'已連線' if selected['connected'] else '未連線'}\n"
+            f"允許工具：{', '.join(selected['allowlist']) or '無'}\n"
+            "選擇操作",
+            ["停用", "啟用"],
+            0 if not selected["enabled"] else 1,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            self.mcp_runtime.set_enabled(name, action == "啟用")
+            self.append_message(
+                "MCP",
+                f"{name} 已{'啟用' if action == '啟用' else '停用'}",
+                "#a5e6ad",
+            )
+        except Exception as exc:
+            self.append_message("MCP 設定失敗", str(exc), "#ff8888")
+
+    def show_health(self):
+        try:
+            from health import run_health_checks
+            checks = run_health_checks(
+                runtime=self.mcp_runtime,
+                ollama_url=getattr(
+                    self.llm,
+                    "url",
+                    "http://127.0.0.1:11434",
+                ),
+            )
+            lines = [
+                f"{'✓' if item['ok'] else '✗'} {item['name']}："
+                f"{item['detail']}"
+                for item in checks
+            ]
+            self.append_message(
+                "健康檢查",
+                "\n".join(lines),
+                "#79c7ff",
+            )
+        except Exception as exc:
+            self.append_message("健康檢查失敗", str(exc), "#ff8888")
+
+    def show_reminders(self):
+        title, accepted = QInputDialog.getText(
+            self,
+            "本機待辦",
+            "輸入新的待辦（到期可留空）；格式：標題 | ISO 到期時間",
+        )
+        if not accepted:
+            reminders = self.store.list_reminders()
+            lines = [
+                f"{item['id']}. {item['title']} "
+                f"(到期：{item['due_at'] or '未設定'})"
+                for item in reminders
+            ]
+            self.append_message(
+                "本機待辦",
+                "\n".join(lines) or "目前沒有待辦",
+                "#79c7ff",
+            )
+            reminders = [
+                item for item in reminders
+            ]
+            if reminders:
+                reminder_id_text, accepted_action = QInputDialog.getItem(
+                    self,
+                    "待辦操作",
+                    "選擇待辦並完成或延後",
+                    [
+                        f"{item['id']}: {item['title']}"
+                        for item in reminders
+                    ],
+                    0,
+                    False,
+                )
+                if accepted_action:
+                    selected_id = int(
+                        reminder_id_text.split(":", 1)[0]
+                    )
+                    action, accepted_action = QInputDialog.getItem(
+                        self,
+                        "待辦操作",
+                        "選擇動作",
+                        ["完成", "延後（輸入 ISO 到期時間）"],
+                        0,
+                        False,
+                    )
+                    if accepted_action and action == "完成":
+                        self.store.complete_reminder(selected_id)
+                        self.append_message(
+                            "本機待辦",
+                            f"#{selected_id} 已完成",
+                            "#a5e6ad",
+                        )
+                    elif accepted_action:
+                        due_at, accepted_due = QInputDialog.getText(
+                            self,
+                            "延後待辦",
+                            "輸入新的 ISO 到期時間（可留空）",
+                        )
+                        if accepted_due:
+                            self.store.postpone_reminder(
+                                selected_id,
+                                due_at.strip() or None,
+                            )
+                            self.append_message(
+                                "本機待辦",
+                                f"#{selected_id} 已延後",
+                                "#a5e6ad",
+                            )
+            return
+        title = title.strip()
+        if not title:
+            return
+        if "|" in title:
+            title, due_at = [
+                part.strip()
+                for part in title.split("|", 1)
+            ]
+            due_at = due_at or None
+        else:
+            due_at = None
+        reminder_id = self.store.add_reminder(title, due_at)
+        self.append_message(
+            "本機待辦",
+            f"已新增 #{reminder_id}：{title}",
+            "#a5e6ad",
+        )
+
     def send_text(self):
         text = self.input.text().strip()
         if not text or self.busy or self.llm is None:
@@ -535,8 +797,29 @@ class AssistantWindow(QMainWindow):
         if self.busy:
             return
 
+        if text.startswith("記住：") or text.startswith("記住"):
+            memory = text.replace("記住：", "", 1).replace(
+                "記住",
+                "",
+                1,
+            ).strip()
+            if memory:
+                self.store.add_memory(memory)
+                self.store.add_conversation("user", text)
+                self.store.add_conversation(
+                    "assistant",
+                    "已依你的明確要求保存到本機記憶。",
+                )
+                self.append_message(
+                    "小派",
+                    "已依你的明確要求保存到本機記憶。",
+                    "#a5e6ad",
+                )
+                return
+
         self.busy = True
         self.set_controls(False)
+        self.store.add_conversation("user", text)
 
         self.assistant_worker = AssistantWorker(
             self.llm,
@@ -554,6 +837,7 @@ class AssistantWindow(QMainWindow):
     def show_answer(self, answer):
         if self._closing:
             return
+        self.store.add_conversation("assistant", answer)
         if self._stream_start_position is None:
             self.append_message("小派", answer, "#a5e6ad")
             return
@@ -614,6 +898,8 @@ class AssistantWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._allow_close:
+            if getattr(self, "store", None) is not None:
+                self.store.close()
             event.accept()
             return
 

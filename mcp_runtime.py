@@ -188,6 +188,60 @@ class MCPRuntime:
         for server in self.servers.values():
             server.close()
 
+    def statuses(self):
+        statuses = []
+        for name, server in self.servers.items():
+            statuses.append({
+                "name": name,
+                "enabled": server.enabled,
+                "connected": (
+                    server.process is not None
+                    and server.process.poll() is None
+                ),
+                "tools": sorted(server.tools),
+                "allowlist": sorted(server.allowed_tools),
+                "require_confirmation": server.require_confirmation,
+            })
+        return statuses
+
+    def set_enabled(self, name, enabled):
+        server = self.servers.get(name)
+        if server is None:
+            raise MCPError(f"未知 MCP server：{name}")
+        if server.enabled == enabled:
+            return
+        if not enabled:
+            server.close()
+            server.enabled = False
+            for qualified_name in list(self.tools):
+                if qualified_name.startswith(name + "."):
+                    del self.tools[qualified_name]
+        else:
+            server.enabled = True
+            server.start()
+            for tool_name, tool in server.tools.items():
+                qualified_name = f"{name}.{tool_name}"
+                self.tools[qualified_name] = (
+                    server,
+                    tool_name,
+                    tool,
+                )
+        self._save_enabled_state(name, enabled)
+
+    def _save_enabled_state(self, name, enabled):
+        if not self.config_path.exists():
+            raise MCPError("MCP 設定檔不存在，無法保存啟用狀態")
+        config = json.loads(
+            self.config_path.read_text(encoding="utf-8")
+        )
+        if name not in config.get("mcpServers", {}):
+            raise MCPError(f"MCP 設定中不存在：{name}")
+        config["mcpServers"][name]["enabled"] = enabled
+        self.config_path.write_text(
+            json.dumps(config, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
     def tool_definitions(self):
         return [
             {

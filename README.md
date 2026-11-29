@@ -174,6 +174,8 @@ export TTS_PLAYBACK_BACKEND=ffplay
 
 支援的值為 `auto`、`aplay`、`winsound`、`ffplay`。當設定為不支援或找不到可執行檔的值時，錯誤會包含 `backend` 與實際命令，以便區分模型、播放器或系統 PATH 問題。
 
+中文斷句會以段落、`。！？!?；;\n` 與引號／括號情境切分，保留句尾標點與原文拼接；小數點、常見縮寫點號不視為句末。相鄰很短句會合併以減少播放器重啟，但不截短答案、不改變模型品質；若標點位於引號或括號內則盡量等完整片段再切。未閉合引號／括號、特殊省略號或不規則純文本仍可能切得保守，必要時等待尾段 flush。
+
 執行新增的串流與分段播放回歸測試：
 
 ```bash
@@ -199,6 +201,28 @@ python main.py --no-speak
 ```
 
 GUI 在語音模型缺少或載入失敗時仍可文字聊天；相關錯誤會顯示在對話區，無法使用的語音按鈕會停用。喚醒模型獨立載入，失敗時會顯示錯誤並關閉喚醒功能。
+
+## 本機資料、待辦與管理介面
+
+GUI 和 CLI 共用本機 SQLite 資料庫：
+
+- Linux/macOS：`$HOME/.pi_ai_assistant/assistant.db`
+- Windows：`%USERPROFILE%\\.pi_ai_assistant\\assistant.db`
+
+資料庫可用一般 SQLite 備份方式複製；刪除整個檔案後，對話、明確記憶與待辦會同時清除。建議先關閉程式再備份或複製資料庫。
+
+對話歷史會在本機保存，供最近對話與 GUI 瀏覽。只有使用者明確輸入「記住：內容」時才新增長期記憶；不會從一般對話、自動偵測內容或敏感資訊自動寫入。GUI「本機資料」可瀏覽／清除對話與記憶；CLI 可在啟動前清除：
+
+```bash
+python main.py --clear-history
+python main.py --clear-memory
+```
+
+MCP 管理介面可檢視設定、enabled/連線狀態、允許工具與錯誤；只能切換既有設定，不會繞過 `allowed_tools` 或 confirmation。待辦只保存於本機 SQLite，GUI 顯示到期列表並支援完成／延後；程式未開啟時不會發送作業系統通知。提醒到期格式建議使用帶時區的 ISO 8601，例如 `2026-12-01T12:00:00+08:00`。
+
+GUI「停止播放／生成」會中斷目前 Ollama/語音 worker；TTS 與播放也會收到取消訊號並清理子程序／暫存 WAV。QThread 不會在關閉時強制銷毀。
+
+GUI「健康檢查」會檢查 Ollama、播放器、預設麥克風、STT/TTS/Wake 模型目標及 MCP 連線；可手動刷新。不會在健康頁面顯示設定中的 credential 或完整環境變數。
 
 ## 診斷
 

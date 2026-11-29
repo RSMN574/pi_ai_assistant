@@ -103,7 +103,14 @@ class CliStreamingTests(unittest.TestCase):
             stack.enter_context(patch.object(
                 argparse.ArgumentParser,
                 "parse_args",
-                return_value=argparse.Namespace(voice=False, no_speak=True),
+                return_value=argparse.Namespace(
+                    voice=False,
+                    no_speak=True,
+                    mcp_config="config/mcp.json",
+                    skills_dir="skills",
+                    clear_history=False,
+                    clear_memory=False,
+                ),
             ))
             stack.enter_context(
                 patch("builtins.input", side_effect=["問題", "退出"])

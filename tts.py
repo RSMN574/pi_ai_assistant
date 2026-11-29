@@ -125,11 +125,64 @@ class KokoroTTS:
         text = str(text).strip()
         if not text:
             raise ValueError("語音文字不可為空")
-        chunks = [
+        return [
             part.strip()
             for part in re.split(r"(?<=[。！？!?；;\n])", text)
             if part.strip()
         ]
+
+    @staticmethod
+    def _split_natural_sentences(text):
+        """保留原文並在中文標點、段落處切句，避免小數與縮寫誤切。"""
+        text = str(text).strip()
+        if not text:
+            return []
+
+        protected = re.sub(
+            r"\b\d+\.\d+\b",
+            lambda match: match.group(0).replace(".", "\x00"),
+            text,
+        )
+        protected = re.sub(
+            r"\b(?:[A-Za-z]\.){1,3}[A-Za-z]?\b",
+            lambda match: match.group(0).replace(".", "\x00"),
+            protected,
+        )
+
+        chunks = []
+        start = 0
+        quote_depth = 0
+        bracket_depth = 0
+        for index, char in enumerate(protected):
+            if char in "「『\"'（《[(":
+                quote_depth += 1
+            elif char in "」』\"'）》])":
+                quote_depth = max(0, quote_depth - 1)
+
+            if char in "（《[":
+                bracket_depth += 1
+            elif char in "）》]":
+                bracket_depth = max(0, bracket_depth - 1)
+
+            if quote_depth or bracket_depth:
+                continue
+            if char in "。！？!?；;\n":
+                end = index + 1
+                chunk = protected[start:end].strip().replace("\x00", ".")
+                if chunk:
+                    chunks.append(chunk)
+                start = end
+
+        tail = protected[start:].strip().replace("\x00", ".")
+        if tail:
+            chunks.append(tail)
+        chunks = KokoroTTS._merge_short_chunks(chunks)
+        if "".join(chunks) != text:
+            return KokoroTTS._merge_short_chunks([
+                part.strip()
+                for part in re.split(r"(?<=[。！？!?；;\n])", text)
+                if part.strip()
+            ])
         return chunks
 
     @staticmethod
@@ -475,24 +528,20 @@ class StreamingSpeechPlayer:
         }
 
     def _flush_complete_sentences(self):
-        parts = re.split(r"(?<=[。！？!?；;\n])", self.text_buffer)
+        chunks = KokoroTTS._split_natural_sentences(
+            self.text_buffer
+        )
+        if not chunks:
+            return
         if not re.search(r"[。！？!?；;\n]$", self.text_buffer):
-            remainder = parts[-1]
-            complete = parts[:-1]
+            tail = chunks[-1]
+            complete = chunks[:-1]
+            self.text_buffer = tail
         else:
-            remainder = ""
-            complete = parts
-
-        complete = [
-            part.strip()
-            for part in complete
-            if part.strip()
-        ]
-        if complete:
-            complete = KokoroTTS._merge_short_chunks(complete)
-            for sentence in complete:
-                self._put_sentence(sentence)
-        self.text_buffer = remainder
+            complete = chunks
+            self.text_buffer = ""
+        for sentence in complete:
+            self._put_sentence(sentence)
 
     def _put_sentence(self, sentence):
         if not sentence or self.abort.is_set():
