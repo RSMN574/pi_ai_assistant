@@ -1,185 +1,115 @@
-import os
-import queue
+"""sherpa-onnx 串流中文語音辨識。
+
+斷句改用 sherpa-onnx 內建的端點偵測：依模型判斷「已經沒有在講話」，
+不再用固定音量門檻，環境有背景噪音時也比較穩。
+"""
+import logging
 import time
 
-import numpy as np
-import sounddevice as sd
 import sherpa_onnx
 
+import config
+from audio import int16_to_float32
+from text_utils import to_traditional
 
-MODEL_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "sherpa-onnx-streaming-zipformer-ctc-zh-int8-2025-06-30",
-)
-
-SAMPLE_RATE = 16000
-CHUNK_SIZE = 1600
-NUM_THREADS = 2
-
-# 自動斷句設定
-SILENCE_SECONDS = 0.45
-MIN_SPEECH_SECONDS = 0.20
-ENERGY_THRESHOLD = 0.012
-MAX_UTTERANCE_SECONDS = 15
+log = logging.getLogger(__name__)
 
 
 class SherpaSTT:
-    def __init__(self, device=None):
-        model_path = os.path.join(MODEL_DIR, "model.int8.onnx")
-        tokens_path = os.path.join(MODEL_DIR, "tokens.txt")
+    def __init__(self, mic, model_dir=config.STT_MODEL_DIR):
+        model_path = model_dir / "model.int8.onnx"
+        tokens_path = model_dir / "tokens.txt"
 
-        if not os.path.isfile(model_path):
-            raise FileNotFoundError(f"找不到模型：{model_path}")
-        if not os.path.isfile(tokens_path):
+        if not model_path.is_file():
+            raise FileNotFoundError(f"找不到語音辨識模型：{model_path}")
+        if not tokens_path.is_file():
             raise FileNotFoundError(f"找不到詞元表：{tokens_path}")
 
-        print("正在載入 sherpa-onnx 中文模型……")
-
-        self.recognizer = (
-            sherpa_onnx.OnlineRecognizer.from_zipformer2_ctc(
-                tokens=tokens_path,
-                model=model_path,
-                num_threads=NUM_THREADS,
-                sample_rate=SAMPLE_RATE,
-                feature_dim=80,
-                decoding_method="greedy_search",
-                provider="cpu",
-            )
+        log.info("正在載入 sherpa-onnx 中文模型……")
+        self.recognizer = sherpa_onnx.OnlineRecognizer.from_zipformer2_ctc(
+            tokens=str(tokens_path),
+            model=str(model_path),
+            num_threads=config.STT_NUM_THREADS,
+            sample_rate=config.SAMPLE_RATE,
+            feature_dim=80,
+            decoding_method="greedy_search",
+            provider="cpu",
+            enable_endpoint_detection=True,
+            # 規則 1：完全沒辨識出字，靜默這麼久就結束（沒人說話）。
+            rule1_min_trailing_silence=config.STT_NO_SPEECH_TIMEOUT,
+            # 規則 2：已經有字之後，停頓這麼久就算一句結束。
+            rule2_min_trailing_silence=config.STT_END_SILENCE,
+            # 規則 3：一句最長幾秒。
+            rule3_min_utterance_length=config.STT_MAX_UTTERANCE,
         )
-
-        self.device = device
-        self.audio_queue = queue.Queue()
-        self.audio_stream = None
-        self.stream = None
-
-        self.last_partial = ""
-        self.last_emitted = ""
-        self.speech_started = False
-        self.speech_seconds = 0.0
-        self.silence_seconds = 0.0
-        self.utterance_seconds = 0.0
-
-        print("中文模型載入成功。")
-
-    def _audio_callback(self, indata, frames, time_info, status):
-        if status:
-            print(f"\n音訊狀態：{status}")
-        self.audio_queue.put(indata[:, 0].copy())
-
-    def start(self):
-        if self.audio_stream is not None:
-            return
-
+        self.mic = mic
         self.stream = self.recognizer.create_stream()
-
-        self.audio_stream = sd.InputStream(
-            device=self.device,
-            samplerate=SAMPLE_RATE,
-            channels=1,
-            dtype="float32",
-            blocksize=CHUNK_SIZE,
-            callback=self._audio_callback,
-        )
-
-        self.audio_stream.start()
-        print("麥克風已開啟。")
-
-    def _reset_utterance(self):
-        self.stream = self.recognizer.create_stream()
-        self.last_partial = ""
-        self.speech_started = False
-        self.speech_seconds = 0.0
-        self.silence_seconds = 0.0
-        self.utterance_seconds = 0.0
-
-    def get_text(self, timeout=0.5):
-        """等待完整句子；尚未完成時回傳空字串。"""
-        if self.audio_stream is None:
-            self.start()
-
-        try:
-            samples = self.audio_queue.get(timeout=timeout)
-        except queue.Empty:
-            return ""
-
-        duration = len(samples) / SAMPLE_RATE
-        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
-
-        self.stream.accept_waveform(SAMPLE_RATE, samples)
-
-        while self.recognizer.is_ready(self.stream):
-            self.recognizer.decode_stream(self.stream)
-
-        partial = self.recognizer.get_result(self.stream).strip()
-
-        if rms >= ENERGY_THRESHOLD:
-            self.speech_started = True
-            self.speech_seconds += duration
-            self.silence_seconds = 0.0
-        elif self.speech_started:
-            self.silence_seconds += duration
-
-        if self.speech_started:
-            self.utterance_seconds += duration
-
-        if partial and partial != self.last_partial:
-            self.last_partial = partial
-            print(f"\r辨識中：{partial}   ", end="", flush=True)
-
-        silence_finished = (
-            self.speech_started
-            and self.speech_seconds >= MIN_SPEECH_SECONDS
-            and self.silence_seconds >= SILENCE_SECONDS
-        )
-
-        maximum_reached = (
-            self.speech_started
-            and self.utterance_seconds >= MAX_UTTERANCE_SECONDS
-        )
-
-        if silence_finished or maximum_reached:
-            final_text = partial.strip()
-            self._reset_utterance()
-
-            if final_text:
-                print(f"\n完整句子：{final_text}")
-                return final_text
-
-        return ""
+        log.info("中文模型載入成功")
 
     def reset(self):
-        self._reset_utterance()
-        while not self.audio_queue.empty():
-            try:
-                self.audio_queue.get_nowait()
-            except queue.Empty:
+        self.stream = self.recognizer.create_stream()
+
+    def listen(self, should_stop=None, on_partial=None):
+        """聽一句話並回傳繁體文字。
+
+        沒人說話、被 should_stop 停止時回傳空字串。
+        on_partial(text) 會在辨識中途收到暫時結果。
+        """
+        self.reset()
+        last_partial = ""
+        # 端點規則 1 只看模型判斷的靜默；這裡再加一道牆鐘保險。
+        deadline = time.monotonic() + config.STT_NO_SPEECH_TIMEOUT + config.STT_MAX_UTTERANCE
+
+        while True:
+            if should_stop is not None and should_stop():
+                return ""
+            if time.monotonic() > deadline:
+                text = last_partial
                 break
 
-    def stop(self):
-        if self.audio_stream is not None:
-            self.audio_stream.stop()
-            self.audio_stream.close()
-            self.audio_stream = None
-        self.stream = None
+            samples = self.mic.read(timeout=0.25)
+            if samples is None:
+                continue
 
-    def close(self):
-        self.stop()
+            self.stream.accept_waveform(
+                config.SAMPLE_RATE, int16_to_float32(samples)
+            )
+            while self.recognizer.is_ready(self.stream):
+                self.recognizer.decode_stream(self.stream)
+
+            partial = self.recognizer.get_result(self.stream).strip()
+            if partial and partial != last_partial:
+                last_partial = partial
+                if on_partial is not None:
+                    on_partial(to_traditional(partial))
+
+            if self.recognizer.is_endpoint(self.stream):
+                text = partial
+                break
+
+        self.reset()
+        text = to_traditional(text.strip())
+        if text:
+            log.info("辨識結果：%s", text)
+        return text
 
 
 if __name__ == "__main__":
-    stt = SherpaSTT()
+    from audio import MicStream
+
+    config.setup_logging()
+    mic = MicStream()
+    stt = SherpaSTT(mic)
 
     try:
-        stt.start()
-        print("請說一句中文，停止說話約 1 秒後輸出完整句子。")
-        print("按 Ctrl+C 結束。")
-
+        mic.start()
+        print("請說一句中文，停頓一下就會輸出結果（Ctrl+C 結束）。")
         while True:
-            text = stt.get_text(timeout=0.5)
-            if text:
-                print(f"[最終辨識] {text}")
-
+            text = stt.listen(
+                on_partial=lambda t: print(f"\r辨識中：{t}   ", end="", flush=True)
+            )
+            print(f"\n[最終辨識] {text or '（沒有聽到）'}")
     except KeyboardInterrupt:
         print("\n測試結束。")
     finally:
-        stt.close()
+        mic.close()

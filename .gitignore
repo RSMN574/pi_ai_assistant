@@ -11,3 +11,6 @@ models/
 /sherpa-onnx-streaming-zipformer-ctc-zh-int8-2025-06-30/
 *.bak
 kokoro_test.wav
+
+# 個人背景提示（不上傳）
+prompt_extra.txt

@@ -1,12 +1,16 @@
 import sys
+from pathlib import Path as _Path
+
+sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+import config as app_config  # noqa: E402
+
+import sys
 import queue
 
 import sounddevice as sd
 import sherpa_onnx
 
-MODEL_DIR = (
-    "sherpa-onnx-streaming-zipformer-ctc-zh-int8-2025-06-30"
-)
+MODEL_DIR = app_config.STT_MODEL_DIR
 
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1600
