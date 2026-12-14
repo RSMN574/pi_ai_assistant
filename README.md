@@ -29,19 +29,38 @@
 ## 專案結構
 
 ```text
-ai_assistant/
-├── main.py
-├── ui.py
-├── llm.py
-├── stt.py
-├── tts.py
-├── wake.py
-├── test_kokoro.py
-├── test_sherpa.py
-├── test_wakeword.py
-├── .gitignore
-├── README.md
-└── models/                 # 本機模型，不發布至 GitHub
+pi_ai_assistant/
+├── ui.py                  # 圖形介面（主要入口）
+├── main.py                # 命令列版本，可加 --voice / --wake
+├── config.py              # 所有路徑與參數，皆可用環境變數覆寫
+├── audio.py               # 喚醒詞與語音辨識共用的麥克風串流
+├── wake.py                # 喚醒詞
+├── stt.py                 # 語音辨識
+├── llm.py                 # Ollama 串流回答
+├── tts.py                 # 語音合成與逐句播放
+├── text_utils.py          # 斷句、簡轉繁、朗讀前清理
+├── tools/                 # 硬體與模型檢查腳本
+├── tests/                 # 單元測試（不需要模型與音訊裝置）
+├── deploy/                # 開機自動啟動設定
+├── requirements.txt
+└── models/                # 本機模型，不發布至 GitHub
+    ├── wakeword/Hey_piper_20260907_230125.onnx
+    ├── stt/sherpa-onnx-streaming-zipformer-ctc-zh-int8-2025-06-30/
+    └── tts/kokoro-int8-multi-lang-v1_1/
+```
+
+語音辨識模型放在專案根目錄的舊位置也能繼續使用。
+
+## 運作流程
+
+```text
+麥克風（一條常駐串流）
+  ├─ 待機：OpenWakeWord 偵測 Hey Piper
+  └─ 喚醒後：sherpa-onnx 串流辨識，內建端點偵測判斷說完
+        ↓
+Ollama 串流回答 → 逐句切開
+        ↓
+Kokoro 合成下一句的同時播放這一句（朗讀時暫停收音）
 ```
 
 ## 安裝與設定
@@ -62,9 +81,8 @@ source .venv/bin/activate
 
 ### 3. 安裝 Python 套件
 
-請依照專案實際使用的套件及版本安裝。若有提供 `requirements.txt`，可執行：
-
 ```bash
+sudo apt install libportaudio2
 pip install -r requirements.txt
 ```
 
@@ -88,7 +106,54 @@ ollama pull qwen2.5:3b
 python ui.py
 ```
 
-實際執行方式仍須依照專案目前的程式設定調整。
+沒有螢幕時可以用命令列版本：
+
+```bash
+python main.py --wake       # 說 Hey Piper 後提問
+python main.py --voice      # 直接用麥克風提問
+python main.py              # 文字輸入
+```
+
+### 7. 調整設定
+
+所有參數都在 `config.py`，也可以用環境變數覆寫，例如：
+
+```bash
+OLLAMA_MODEL=qwen2.5:1.5b TTS_NUM_THREADS=3 STT_END_SILENCE=0.8 python ui.py
+```
+
+常用的有：
+
+| 變數 | 預設 | 說明 |
+| --- | --- | --- |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | 使用的模型 |
+| `OLLAMA_KEEP_ALIVE` | `-1` | 模型常駐記憶體；改成 `10m` 可在閒置後釋放 |
+| `TTS_NUM_THREADS` | `2` | 合成執行緒，和 Ollama 共用 CPU |
+| `STT_END_SILENCE` | `0.6` | 停頓幾秒算說完 |
+| `STT_NO_SPEECH_TIMEOUT` | `6.0` | 喚醒後幾秒沒說話就回到待機 |
+| `WAKE_THRESHOLD` | `0.75` | 喚醒靈敏度，越低越容易觸發 |
+| `MIC_DEVICE`／`SPEAKER_DEVICE` | 系統預設 | 音訊裝置編號或名稱 |
+| `LOG_LEVEL` | `INFO` | 設成 `DEBUG` 可看更多細節 |
+
+想讓小派知道個人背景（例如正在開發的專案），把 `prompt_extra.example.txt` 複製成 `prompt_extra.txt` 再修改。這個檔案不會上傳到 GitHub。
+
+### 8. 開機自動啟動
+
+- 有桌面：`cp deploy/xiaopai.desktop ~/.config/autostart/`（先確認裡面的路徑）。
+- 無螢幕：照 `deploy/xiaopai-cli.service` 開頭的說明安裝成 systemd 使用者服務。
+
+### 9. 檢查與測試
+
+```bash
+python tools/check_sherpa.py      # 麥克風與語音辨識
+python tools/check_wakeword.py    # 喚醒詞分數
+python tools/check_kokoro.py      # 語音合成
+pip install -r requirements-dev.txt && python -m pytest tests
+```
+
+## 安全
+
+Ollama 預設只聽 `127.0.0.1`。除非確定需要，請不要把 `OLLAMA_HOST` 設成 `0.0.0.0`，否則同一個網路的人都能使用你的模型。
 
 ## 模型與授權
 
@@ -100,8 +165,7 @@ python ui.py
 
 - 改善語音辨識速度與準確度
 - 提升本地語言模型的理解能力
-- 優化語音互動延遲
-- 改善圖形化介面及背景工作管理
+- 語音朗讀中途用喚醒詞打斷（需要回音消除）
 - 增加模型安裝與環境診斷文件
 
 ## 注意事項

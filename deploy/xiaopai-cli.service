@@ -1,0 +1,20 @@
+# 無螢幕版（main.py --wake）的 systemd 使用者服務。
+# 安裝：
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/xiaopai-cli.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now xiaopai-cli
+#   sudo loginctl enable-linger "$USER"   # 開機不用登入也會啟動
+[Unit]
+Description=小派 AI 語音助理（命令列）
+After=sound.target network-online.target ollama.service
+
+[Service]
+WorkingDirectory=%h/pi_ai_assistant
+ExecStart=%h/pi_ai_assistant/.venv/bin/python main.py --wake
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

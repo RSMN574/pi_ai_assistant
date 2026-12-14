@@ -1,3 +1,9 @@
+import sys
+from pathlib import Path as _Path
+
+sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+import config as app_config  # noqa: E402
+
 
 import time
 import numpy as np
@@ -5,11 +11,7 @@ import sounddevice as sd
 from pathlib import Path
 from openwakeword.model import Model
 
-MODEL_PATH = (
-    Path.home()
-    / "ai_assistant/models/wakeword/"
-    / "Hey_piper_20260907_230125.onnx"
-)
+MODEL_PATH = app_config.WAKE_MODEL
 
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1280

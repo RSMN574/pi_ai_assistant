@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=小派 AI 助理
+Comment=登入桌面後自動啟動小派
+# 依實際路徑修改；用專案的虛擬環境執行
+Exec=sh -c 'cd "$HOME/pi_ai_assistant" && exec .venv/bin/python ui.py >> "$HOME/.cache/xiaopai.log" 2>&1'
+Terminal=false
+X-GNOME-Autostart-enabled=true

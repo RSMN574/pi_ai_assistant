@@ -1,0 +1,3 @@
+（複製成 prompt_extra.txt 後再修改；prompt_extra.txt 不會被上傳到 GitHub）
+【個人背景】
+使用者正在開發……。只有在問題相關時才使用這些背景。

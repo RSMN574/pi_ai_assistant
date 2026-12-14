@@ -1,0 +1,10 @@
+# Raspberry Pi 5 / Python 3.11
+numpy
+requests
+sounddevice
+soundfile
+sherpa-onnx>=1.12
+openwakeword>=0.6
+PySide6
+# 簡轉繁（純 Python，Pi 上不需要編譯）
+opencc-python-reimplemented

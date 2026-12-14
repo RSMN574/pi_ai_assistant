@@ -1,10 +1,16 @@
+import sys
+from pathlib import Path as _Path
+
+sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+import config as app_config  # noqa: E402
+
 import time
 from pathlib import Path
 
 import sherpa_onnx
 import soundfile as sf
 
-BASE = Path.home() / "ai_assistant/models/tts/kokoro-int8-multi-lang-v1_1"
+BASE = app_config.TTS_MODEL_DIR
 
 model_path = BASE / "model.int8.onnx"
 voices_path = BASE / "voices.bin"
@@ -61,7 +67,7 @@ elapsed = time.perf_counter() - start
 if len(audio.samples) == 0:
     raise RuntimeError("模型沒有產生音訊")
 
-output = Path.home() / "ai_assistant/kokoro_test.wav"
+output = app_config.BASE_DIR / "kokoro_test.wav"
 sf.write(str(output), audio.samples, audio.sample_rate)
 
 duration = len(audio.samples) / audio.sample_rate
